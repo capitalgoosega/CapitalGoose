@@ -29,8 +29,18 @@ DEMO_PARTNER = "Demo: BuildRight Contractor Software"
 _limiter = SlidingWindowLimiter(limit=40, window_seconds=60)
 
 
-def _base():
-    return os.environ.get("APP_BASE_URL", "https://capitalgoose-production.up.railway.app").rstrip("/")
+def _base(request: Request = None):
+    """The address this app is served from. APP_BASE_URL wins if set; otherwise it is taken from the
+    request, so the demo also works when run locally (http://localhost:8000) instead of pointing the
+    widget at the live site."""
+    env = os.environ.get("APP_BASE_URL", "").strip()
+    if env:
+        return env.rstrip("/")
+    if request is not None:
+        proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+        return f"{proto.split(',')[0].strip()}://{host.split(',')[0].strip()}"
+    return "https://capitalgoose-production.up.railway.app"
 
 
 def _enabled():
@@ -72,14 +82,14 @@ def demo_session(request: Request, db: Session = Depends(get_db)):
     token = secrets.token_urlsafe(32)
     db.add(WidgetSession(
         partner_id=p.id, token_hash=hash_link_token(token), external_ref="demo-buildright",
-        allowed_origin=_base(),
+        allowed_origin=_base(request),
         prefill_json=json.dumps({"first_name": "Dana", "last_name": "Whitfield", "email": "dana@buildright-demo.example",
                                  "legal_name": "Whitfield Roofing LLC", "state": "GA", "years_in_business": "6",
                                  "annual_revenue": "900000", "loan_amount": "250000", "loan_type": "sba_7a"}),
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
     ))
     db.commit()
-    return {"token": token, "script_url": f"{_base()}/widget/embed.js"}
+    return {"token": token, "script_url": f"{_base(request)}/widget/embed.js"}
 
 
 @router.get("/referral/{public_id}")
