@@ -161,3 +161,17 @@ lender emails go to `TEST_RECIPIENT_EMAIL` or are suppressed. Remove `DEMO_ENABL
   between the owner's own accounts are ignored. Logic is in `app/engine/cashflow.py`; a sample file is
   `docs/sample_bank_statement.csv`.
 - The summary is **not** sent to lenders yet. That needs a decision on consent wording first.
+
+## Bank dashboard (lender relationship)
+
+`GET /bank` is a dashboard for a bank's staff. They sign in with the existing bank login (password plus authenticator
+code; invite them with `POST /admin/bank-users`). Each user sees only their own bank's files: counts (open, funded,
+declined, needs a response, average days to fund), a file list, and per file the status history, one-tap status
+updates (same rules as the lender status link), and a short message thread with Capital Goose. Only business-level
+facts are shown (business name, state, amount, loan type). Applicant personal details and documents stay in the
+existing secure channel.
+
+- **Relationship manager:** set `rm_name`, `rm_email`, `rm_phone` on a lender (`PATCH /admin/lenders/{id}`); they show
+  at the top of that bank's dashboard.
+- **Message a bank on a file:** `POST /admin/referrals/{public_id}/bank-note` with `{"body": "...", "author_label": "Karon"}`.
+- A file counts as "needs a response" when it is open with the bank and has had no update for 7 days.

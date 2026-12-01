@@ -12,7 +12,7 @@ from app.engine.metrics import accuracy_summary
 from app.engine.referral_service import InvalidTransition, record_status, serialize_referral
 from app.models.bank_profile import BankProfile
 from app.models.application_financials import ApplicationFinancials
-from app.models.partner import BorrowerCheckin, Partner, Referral, StatusEvent, WebhookDelivery
+from app.models.partner import BankNote, BorrowerCheckin, LenderStatusLink, Partner, Referral, StatusEvent, WebhookDelivery
 from app.models.soft_pull_result import SoftPullResult
 from app.engine.handoff_service import HandoffError, send_handoff
 from app.services.audit_service import log_event
@@ -211,3 +211,24 @@ def update_status(public_id: str, payload: StatusUpdate, db: Session = Depends(g
         raise HTTPException(status_code=409, detail=str(e))
     log_event(db, f"[admin] referral {r.public_id} -> {payload.status}")
     return serialize_referral(db, r, include_internal=True)
+
+
+class BankNoteIn(BaseModel):
+    body: str = Field(min_length=1, max_length=1000)
+    author_label: Optional[str] = Field(default=None, max_length=80)   # e.g. the staff member's name
+
+
+@router.post("/{public_id}/bank-note")
+def add_bank_note(public_id: str, payload: BankNoteIn, db: Session = Depends(get_db)):
+    """A message from Capital Goose to the lender on one file. Shows in the bank's dashboard."""
+    ref = db.query(Referral).filter(Referral.public_id == public_id).first()
+    if not ref:
+        raise HTTPException(status_code=404, detail="Referral not found")
+    link = (db.query(LenderStatusLink).filter(LenderStatusLink.referral_id == ref.id)
+            .order_by(LenderStatusLink.id.desc()).first())
+    if not link:
+        raise HTTPException(status_code=409, detail="This file has not been sent to a lender yet")
+    db.add(BankNote(referral_id=ref.id, bank_profile_id=link.bank_profile_id, author="capital_goose",
+                    author_label=payload.author_label or "Capital Goose", body=payload.body.strip()))
+    db.commit()
+    return {"ok": True}
