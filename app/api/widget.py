@@ -23,10 +23,13 @@ from app.engine.ratelimit import SlidingWindowLimiter
 from app.engine.referral_service import EngineUnavailable, create_referral, serialize_referral
 from app.engine import statuses as S
 from app.engine.credit_bands import BAND_LABELS
+from app.engine import cashflow as CF
+from app.engine.loan_types import LOAN_TYPES, PURPOSES, get_type
 from app.engine.credit_provider import ProviderNotConfigured, uses_self_reported
 from app.engine.documents import DOC_TYPES, check_upload
 from app.engine.handoff_service import HandoffError, document_summary, handoff, store_document
-from app.models.partner import Partner, Referral, WidgetSession
+from app.models.application import Application
+from app.models.partner import Partner, Referral, ReferralCashflow, WidgetSession
 from app.schemas.partner_api import ReferralCreate
 
 router = APIRouter()
@@ -46,6 +49,10 @@ button[disabled]{opacity:.6}.err{color:#b91c1c;font-size:14px;margin-top:10px}.m
 .doc{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid #e2e8f0;padding:8px 0;font-size:14px}
 .doc input{width:auto;font-size:13px}.done{color:#047857}
 .no{background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:14px;margin-top:12px}
+.coach{background:#f0fdfa;border:1px solid #99f6e4;border-radius:10px;padding:10px 12px;margin-top:10px;font-size:13px}
+.coach p{margin:4px 0}.coach b{color:#0f766e}
+.tips{background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px 14px;margin-top:12px}
+.tips h3{margin-top:0}.tips li{margin:8px 0;font-size:14px}.tips li span{display:block;color:#475569;font-size:13px}
 """
 
 
@@ -140,12 +147,47 @@ def _band_field():
             "<p class='muted'>We use the range you select. We do not pull your credit report.</p>")
 
 
+def _coach_block(selected):
+    t = get_type(selected) or LOAN_TYPES[0]
+    purposes = "".join(f"<option value='{escape(k)}'>{escape(label)}</option>" for k, label, _ in PURPOSES)
+    return (
+        "<label>Not sure which type to pick? What is the money for?"
+        f"<select id='purpose'><option value=''>Choose what fits best</option>{purposes}</select></label>"
+        "<div class='coach' id='lt-help' aria-live='polite'>"
+        f"<p><b id='lt-title'>{escape(t['label'])}</b></p><p id='lt-what'>{escape(t['what'])}</p>"
+        f"<p><b>Often a fit for:</b> <span id='lt-best'>{escape(t['best'])}</span></p>"
+        f"<p class='muted' id='lt-note'>{escape(t['note'])}</p>"
+        "<p class='muted'>This is general guidance, not a promise of approval, rate or terms. A lender makes the final call.</p>"
+        "</div>")
+
+
+_JS_COACH = """
+(function(){
+  var LT=__LT__, PUR=__PUR__;
+  var sel=document.getElementById('loan_type'), pur=document.getElementById('purpose');
+  if(!sel||!pur)return;
+  function size(){var o=document.body.dataset.origin; if(o&&window.parent!==window)window.parent.postMessage({type:'capitalgoose:resize',height:document.documentElement.scrollHeight},o);}
+  function put(id,v){document.getElementById(id).textContent=v;}
+  function show(k){var t=LT[k]; if(!t)return; put('lt-title',t.label); put('lt-what',t.what); put('lt-best',t.best); put('lt-note',t.note); size();}
+  sel.addEventListener('change',function(){show(sel.value);});
+  pur.addEventListener('change',function(){var k=PUR[pur.value]; if(k){sel.value=k; show(k);}});
+})();
+"""
+
+
+def _coach_js():
+    lt = {t["key"]: {"label": t["label"], "what": t["what"], "best": t["best"], "note": t["note"]} for t in LOAN_TYPES}
+    pur = {k: t for k, _, t in PURPOSES}
+    safe = lambda o: json.dumps(o).replace("<", "\\u003c")   # noqa: E731
+    return _JS_COACH.replace("__LT__", safe(lt)).replace("__PUR__", safe(pur))
+
+
 def _form_html(sess, partner):
     pre = json.loads(sess.prefill_json or "{}")
     g = lambda k: pre.get(k, "")   # noqa: E731
-    types = [("sba_7a", "SBA 7(a)"), ("sba_504", "SBA 504"), ("equipment", "Equipment"),
-             ("working_capital", "Working capital"), ("other", "Other")]
-    opts = "".join(f"<option value='{k}'{' selected' if g('loan_type') == k else ''}>{escape(v)}</option>" for k, v in types)
+    selected = g("loan_type") if get_type(g("loan_type")) else LOAN_TYPES[0]["key"]
+    opts = "".join(f"<option value='{t['key']}'{' selected' if selected == t['key'] else ''}>{escape(t['label'])}</option>"
+                   for t in LOAN_TYPES)
     return f"""
 <h2>See what you qualify for</h2>
 <p class='muted'>Takes about two minutes. Checking does not affect your credit score.</p>
@@ -165,7 +207,8 @@ def _form_html(sess, partner):
 {_field('debt','Annual existing debt payments ($)','', 'number','min=0')}
 <h3>What you need</h3>
 <div class='row'><div>{_field('amount','Amount requested ($)',g('loan_amount'),'number','min=1')}</div>
-<div><label>Type<select name='loan_type'>{opts}</select></label></div></div>
+<div><label>Type<select name='loan_type' id='loan_type'>{opts}</select></label></div></div>
+{_coach_block(selected)}
 <div class='consent'>{''.join('<p>' + escape(part) + '</p>' for part in CONSENT_TEXT.split(chr(10) * 2))}</div>
 <div class='chk'><input type='checkbox' name='consent' id='consent' required><label for='consent'>I have read and agree to the above.</label></div>
 {_field('signer_name','Type your full name as your signature')}
@@ -174,6 +217,7 @@ def _form_html(sess, partner):
 <p class='muted'>Provided on behalf of {escape(partner.name)} by Capital Goose.</p>
 </form>
 <script nonce='__NONCE__'>{_JS_FORM}</script>
+<script nonce='__NONCE__'>{_coach_js()}</script>
 """
 
 
@@ -227,6 +271,58 @@ def _next_steps_html(db, referral, partner, lender):
             f"<div class='err' id='derr' role='alert'></div>{btn}<script nonce='__NONCE__'>{_JS_DOCS}</script>")
 
 
+_JS_ACCT = """
+(function(){
+  var base=location.pathname.replace(/\\/$/,''), err=document.getElementById('aerr');
+  function size(){var o=document.body.dataset.origin; if(o&&window.parent!==window)window.parent.postMessage({type:'capitalgoose:resize',height:document.documentElement.scrollHeight},o);}
+  var inp=document.getElementById('acct'); if(!inp)return;
+  inp.addEventListener('change',function(){
+    var file=inp.files[0]; if(!file)return; err.textContent='';
+    if(file.size>2*1024*1024){err.textContent='That file is larger than 2 MB. Please export a shorter date range.';size();return;}
+    inp.disabled=true;
+    fetch(base+'/accounting',{method:'PUT',body:file}).then(function(r){return r.json().then(function(j){return {s:r.status,j:j};});})
+    .then(function(x){ if(x.s===201){location.reload();} else {err.textContent=x.j.detail||'We could not read that file.';inp.disabled=false;inp.value='';size();} })
+    .catch(function(){err.textContent='Network error. Please try again.';inp.disabled=false;});
+  });
+  size();
+})();
+"""
+
+
+def _cashflow_for(db, referral):
+    row = db.query(ReferralCashflow).filter(ReferralCashflow.referral_id == referral.id).first()
+    if not row:
+        return None
+    try:
+        return json.loads(row.summary_json)
+    except ValueError:
+        return None
+
+
+def _accounting_html(db, referral):
+    data = _cashflow_for(db, referral)
+    can_upload = referral.status == S.PREQUALIFIED
+    upload = (
+        "<p class='muted'>Optional: upload a CSV export from your bank or accounting software (at least two months). "
+        "We read only monthly totals and keep a short summary, not the file or your individual transactions.</p>"
+        "<input type='file' id='acct' accept='.csv,text/csv'>"
+        "<div class='err' id='aerr' role='alert'></div>"
+        f"<script nonce='__NONCE__'>{_JS_ACCT}</script>"
+    ) if can_upload else ""
+    if not data:
+        if not can_upload:
+            return ""
+        return f"<div class='tips'><h3>Get tips based on your cash flow</h3>{upload}</div>"
+    s = data["summary"]
+    items = "".join(f"<li><strong>{escape(x['title'])}</strong><span>{escape(x['detail'])}</span></li>"
+                    for x in data.get("suggestions", []))
+    stats = (f"<p class='muted'>Based on {int(s['n_months'])} months: about ${int(s['avg_in']):,} in and "
+             f"${int(s['avg_out']):,} out per month on average.</p>")
+    swap = f"<p class='muted'>Want to try a different file?</p>{upload}" if can_upload else ""
+    return (f"<div class='tips'><h3>What your cash flow suggests</h3>{stats}<ul>{items}</ul>"
+            f"<p class='muted'>{escape(CF.DISCLAIMER)}</p>{swap}</div>")
+
+
 def _result_html(db, referral, partner):
     body = serialize_referral(db, referral)
     pre = body["prequalification"]
@@ -240,7 +336,7 @@ def _result_html(db, referral, partner):
             rng_txt = f"<p>Typical range this lender funds: {escape(lo)} to {escape(hi)}.</p>"
         inner = (f"<div class='ok'><h2>You may qualify</h2><p>Based on what you told us, <strong>{escape(pre['lender'])}</strong> "
                  f"looks like a good fit.</p>{rng_txt}<ul>{reasons}</ul></div>")
-        nxt = _next_steps_html(db, referral, partner, pre["lender"])
+        nxt = _accounting_html(db, referral) + _next_steps_html(db, referral, partner, pre["lender"])
     else:
         blockers = "".join(f"<li>{escape(b['message'])}</li>" for b in pre["blockers"])
         inner = ("<div class='no'><h2>We couldn't match you right now</h2><p>These are the main reasons:</p>"
@@ -386,4 +482,32 @@ def send(token: str, request: Request, db: Session = Depends(get_db)):
     except Exception:
         db.rollback()
         return JSONResponse({"detail": "We couldn't send your file. Please try again."}, status_code=502)
+    return {"ok": True}
+
+
+@router.put("/{token}/accounting", status_code=201, tags=["widget"])
+async def upload_accounting(token: str, request: Request, db: Session = Depends(get_db)):
+    sess, partner, referral, err = _active_session(db, token, request)
+    if err:
+        return err
+    if referral.status != S.PREQUALIFIED:
+        return JSONResponse({"detail": "This can no longer be added"}, status_code=409)
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > CF.MAX_BYTES:
+        return JSONResponse({"detail": "That file is larger than 2 MB. Please export a shorter date range."}, status_code=413)
+    data = await request.body()
+    try:
+        summary = CF.summarize(CF.parse_statement_csv(CF.decode_statement(data)))
+    except CF.StatementError as e:
+        return JSONResponse({"detail": str(e)}, status_code=422)
+    app_row = db.query(Application).filter(Application.id == referral.application_id).first()
+    tips = CF.suggestions(summary, app_row.loan_amount if app_row else None, app_row.loan_type if app_row else None)
+    payload = json.dumps({"summary": summary, "suggestions": tips})   # only the summary is kept, never the file
+    row = db.query(ReferralCashflow).filter(ReferralCashflow.referral_id == referral.id).first()
+    if row:
+        row.summary_json = payload
+        row.created_at = datetime.now(timezone.utc)
+    else:
+        db.add(ReferralCashflow(referral_id=referral.id, summary_json=payload))
+    db.commit()
     return {"ok": True}

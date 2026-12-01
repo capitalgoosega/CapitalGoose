@@ -162,3 +162,29 @@ class BorrowerCheckin(Base):
     followup_id = Column(Integer, ForeignKey("referral_followups.id"), nullable=False, index=True)
     answer = Column(String, nullable=False)
     created_at = Column(DateTime(timezone=True), default=_now)
+
+
+class ReferralCashflow(Base):
+    """
+    Summary of the cash-flow statement an applicant uploaded (monthly totals and a few ratios only).
+    The file and individual transactions are never stored. One row per referral; a new upload replaces it.
+    """
+    __tablename__ = "referral_cashflow"
+
+    id = Column(Integer, primary_key=True, index=True)
+    referral_id = Column(Integer, ForeignKey("referrals.id"), nullable=False, unique=True, index=True)
+    summary_json = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_now)
+
+
+class BankNote(Base):
+    """A short message on one file, shared between a bank's staff and Capital Goose. Append-only."""
+    __tablename__ = "bank_notes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    referral_id = Column(Integer, ForeignKey("referrals.id"), nullable=False, index=True)
+    bank_profile_id = Column(Integer, ForeignKey("bank_profiles.id"), nullable=False, index=True)
+    author = Column(String, nullable=False)          # bank | capital_goose
+    author_label = Column(String, nullable=True)     # e.g. the bank user's email, or a Capital Goose name
+    body = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_now, index=True)
