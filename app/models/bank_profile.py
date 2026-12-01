@@ -92,6 +92,11 @@ class BankProfile(Base):
 
     active = Column(Boolean, default=True)
 
+    # The named Capital Goose-side contact shown to the bank's staff on their dashboard.
+    rm_name = Column(String, nullable=True)
+    rm_email = Column(String, nullable=True)
+    rm_phone = Column(String, nullable=True)
+
     def accepts_state(self, applicant_state) -> bool:
         states = (self.allowed_states or "").strip().upper()
         if not states:

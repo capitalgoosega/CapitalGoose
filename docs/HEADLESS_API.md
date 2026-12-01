@@ -149,3 +149,15 @@ Borrower answers are recorded for review; they do not change a referral's status
 Set `DEMO_ENABLED=true` on Railway, then open `/demo`: a pretend contractor app (BuildRight) that embeds the real
 widget in sandbox mode, with a live API-call log, file-status timeline and "play the lender" buttons. Practice data only;
 lender emails go to `TEST_RECIPIENT_EMAIL` or are suppressed. Remove `DEMO_ENABLED` when you are done showing it.
+
+## Loan-type coaching and cash-flow tips (hosted widget)
+
+- **Loan types:** the form explains each type in plain English (what it is, what it is often a fit for, one caution)
+  and has a "What is the money for?" picker that selects a sensible type. Text lives in `app/engine/loan_types.py`.
+  It is general guidance, not a promise of approval, rate or terms.
+- **Cash-flow tips:** after a match, the applicant can upload a bank or accounting **CSV** export
+  (`PUT /widget/{token}/accounting`, max 2 MB, at least two months). We read monthly totals and keep only a short
+  summary (`referral_cashflow`); the file, descriptions and individual transactions are discarded. Transfers
+  between the owner's own accounts are ignored. Logic is in `app/engine/cashflow.py`; a sample file is
+  `docs/sample_bank_statement.csv`.
+- The summary is **not** sent to lenders yet. That needs a decision on consent wording first.

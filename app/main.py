@@ -43,6 +43,9 @@ with engine.connect() as conn:
     conn.execute(text("ALTER TABLE IF EXISTS bank_profiles ADD COLUMN IF NOT EXISTS min_loan_amount INTEGER"))
     conn.execute(text("ALTER TABLE IF EXISTS bank_profiles ADD COLUMN IF NOT EXISTS max_loan_amount INTEGER"))
     conn.execute(text("ALTER TABLE IF EXISTS bank_profiles DROP COLUMN IF EXISTS geographic_scope"))
+    conn.execute(text("ALTER TABLE IF EXISTS bank_profiles ADD COLUMN IF NOT EXISTS rm_name VARCHAR"))
+    conn.execute(text("ALTER TABLE IF EXISTS bank_profiles ADD COLUMN IF NOT EXISTS rm_email VARCHAR"))
+    conn.execute(text("ALTER TABLE IF EXISTS bank_profiles ADD COLUMN IF NOT EXISTS rm_phone VARCHAR"))
 
     conn.execute(text("ALTER TABLE IF EXISTS bank_users ALTER COLUMN password_hash DROP NOT NULL"))
     conn.execute(text("ALTER TABLE IF EXISTS bank_users ADD COLUMN IF NOT EXISTS status VARCHAR"))

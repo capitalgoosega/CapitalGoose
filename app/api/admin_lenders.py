@@ -57,6 +57,9 @@ class LenderUpdate(BaseModel):
     years_in_business_required: Optional[int] = None
     pfs_required: Optional[bool] = None
     active: Optional[bool] = None
+    rm_name: Optional[str] = None
+    rm_email: Optional[EmailStr] = None
+    rm_phone: Optional[str] = None
 
     _v_states = field_validator("allowed_states")(lambda cls, v: _check_states(v))
     _v_status = field_validator("geography_status")(lambda cls, v: _check_status(v))
@@ -80,6 +83,9 @@ def lender_to_dict(b: BankProfile):
         "years_in_business_required": b.years_in_business_required,
         "pfs_required": b.pfs_required,
         "active": b.active,
+        "rm_name": b.rm_name,
+        "rm_email": b.rm_email,
+        "rm_phone": b.rm_phone,
     }
 
 

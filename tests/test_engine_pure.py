@@ -215,3 +215,68 @@ def test_followups_schedule():
     for done in (S.FUNDED, S.DECLINED, S.WITHDRAWN, S.PREQUALIFIED):
         assert due_followups(d(30), t0, done, []) == []
     assert due_followups(d(30), None, S.SUBMITTED, []) == []
+
+
+# ---- loan-type coaching and cash-flow reading ----
+from app.engine import cashflow as CF
+from app.engine.loan_types import LOAN_TYPES, loan_type_keys, suggest_loan_type
+
+
+def test_loan_types_cover_form_options_and_purposes_map():
+    assert loan_type_keys() == ["sba_7a", "sba_504", "equipment", "working_capital", "other"]
+    assert all(t["what"] and t["best"] for t in LOAN_TYPES)
+    assert suggest_loan_type("equipment") == "equipment" and suggest_loan_type("property") == "sba_504"
+    assert suggest_loan_type("cash") == "working_capital" and suggest_loan_type("nope") is None
+
+
+def _csv(rows, header="Date,Description,Amount"):
+    return header + "\n" + "\n".join(rows)
+
+
+def _steady_rows():
+    rows = []
+    for m in range(1, 7):
+        rows += [f"{m:02d}/05/2026,Customer payment,5000.00", f"{m:02d}/10/2026,Customer payment,3000.00",
+                 f"{m:02d}/12/2026,Supplies,-2500.00", f"{m:02d}/20/2026,Payroll,-3000.00",
+                 f"{m:02d}/25/2026,Online transfer to savings,-1000.00"]
+    return rows
+
+
+def test_parse_and_summarize_steady_statement():
+    txns = CF.parse_statement_csv(_csv(_steady_rows()))
+    assert len(txns) == 24                      # the 6 transfers are left out
+    s = CF.summarize(txns)
+    assert s["n_months"] == 6 and s["avg_in"] == 8000 and s["avg_out"] == 5500 and s["avg_net"] == 2500
+    assert s["negative_months"] == 0 and s["volatility"] == 0
+    assert "description" not in str(s).lower()  # only totals are kept
+
+
+def test_parse_debit_credit_columns_parentheses_and_dollar_signs():
+    rows = [f"2026-0{m}-0{d},x,\"$1,000.00\"," for m in (1, 2, 3) for d in (1, 2, 3)] + \
+           [f"2026-0{m}-15,y,,(400.00)" for m in (1, 2, 3)]
+    txns = CF.parse_statement_csv(_csv(rows, header="Posted Date,Description,Credit,Debit"))
+    assert sum(1 for _, a in txns if a < 0) == 3 and txns[0][1] == 1000.0
+
+
+def test_statement_errors_are_friendly():
+    import pytest
+    with pytest.raises(CF.StatementError):
+        CF.decode_statement(b"%PDF-1.4\x00\x00binary")
+    with pytest.raises(CF.StatementError):
+        CF.parse_statement_csv("just,some,words\n1,2,3")
+    with pytest.raises(CF.StatementError):
+        CF.parse_statement_csv(_csv(["01/05/2026,a,10", "01/06/2026,b,-5"]))
+    with pytest.raises(CF.StatementError):
+        CF.summarize([(CF._parse_date("01/0%d/2026" % d), 100.0) for d in range(1, 10)] * 1)
+
+
+def test_suggestions_uneven_vs_steady_and_large_amount():
+    steady = CF.summarize(CF.parse_statement_csv(_csv(_steady_rows())))
+    titles = [x["title"] for x in CF.suggestions(steady, 40000, "equipment")]
+    assert "Your deposits look steady" in titles and "What's left each month" in titles
+    assert not any("uneven" in t for t in titles)
+    big = [x["title"] for x in CF.suggestions(steady, 90000, "other")]
+    assert "The amount is large compared with your deposits" in big
+    swingy = dict(steady, volatility=0.8, negative_months=3)
+    assert any("uneven" in x["title"] for x in CF.suggestions(swingy, None, None))
+    assert len(CF.suggestions(swingy, 90000, "equipment")) <= 5
