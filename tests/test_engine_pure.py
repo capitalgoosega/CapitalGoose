@@ -280,3 +280,32 @@ def test_suggestions_uneven_vs_steady_and_large_amount():
     swingy = dict(steady, volatility=0.8, negative_months=3)
     assert any("uneven" in x["title"] for x in CF.suggestions(swingy, None, None))
     assert len(CF.suggestions(swingy, 90000, "equipment")) <= 5
+
+
+# ---- bank dashboard numbers ----
+from datetime import datetime, timedelta, timezone
+from app.engine.bank_summary import needs_response, summarize_files
+
+
+def test_bank_summary_counts_and_days_to_fund():
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    d = lambda n: now - timedelta(days=n)   # noqa: E731
+    files = [
+        {"status": S.FUNDED, "submitted_at": d(40), "funded_at": d(10), "updated_at": d(10)},
+        {"status": S.FUNDED, "submitted_at": d(20), "funded_at": d(10), "updated_at": d(10)},
+        {"status": S.SUBMITTED, "submitted_at": d(9), "funded_at": None, "updated_at": d(9)},
+        {"status": S.APPROVED, "submitted_at": d(3), "funded_at": None, "updated_at": d(1)},
+        {"status": S.DECLINED, "submitted_at": d(5), "funded_at": None, "updated_at": d(5)},
+    ]
+    s = summarize_files(files, now)
+    assert s == {"total": 5, "open": 2, "funded": 2, "declined": 1, "needs_response": 1, "avg_days_to_fund": 20}
+    assert summarize_files([], now)["avg_days_to_fund"] is None
+
+
+def test_needs_response_only_for_quiet_open_files_and_handles_naive_dates():
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    assert needs_response(S.SUBMITTED, now - timedelta(days=7), now)
+    assert not needs_response(S.SUBMITTED, now - timedelta(days=6), now)
+    assert not needs_response(S.FUNDED, now - timedelta(days=60), now)
+    assert not needs_response(S.PREQUALIFIED, now - timedelta(days=60), now)     # not with the bank yet
+    assert needs_response(S.APPROVED, datetime(2026, 11, 1), now)                # naive timestamp is treated as UTC
