@@ -73,7 +73,7 @@ def test_referral_lifecycle_and_idempotency(sandbox_key):
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["status"] in ("prequalified", "no_match")   # simulated score is random
-        # never expose the score itself (the word may appear as a blocker name when there is no match)
+    # never expose the score itself (the word may appear as a blocker name when there is no match)
     assert "credit_score" not in body and "credit_score" not in body.get("prequalification", {})
     ref_id = body["referral_id"]
 
@@ -116,7 +116,7 @@ def test_admin_milestones_and_accuracy(sandbox_key):
         r = client.post(f"/admin/referrals/{ref_id}/status", json={"status": st}, headers=ADMIN)
         assert r.status_code == 200, r.text
     assert client.post(f"/admin/referrals/{ref_id}/status", json={"status": "approved"}, headers=ADMIN).status_code == 409
-        m = client.get("/admin/referrals/metrics/lending-accuracy?include_sandbox=true", headers=ADMIN).json()
+    m = client.get("/admin/referrals/metrics/lending-accuracy?include_sandbox=true", headers=ADMIN).json()
     assert m["funded"] >= 1 and m["sample_is_small"] is True
 
 
@@ -186,7 +186,7 @@ def test_full_handoff_and_lender_link_flow(sandbox_key, monkeypatch):
     assert client.get(f"/lender-status/{token}").status_code == 404   # link retired after a final outcome
     assert client.get("/lender-status/not-a-real-token").status_code == 404
 
-        m = client.get("/admin/referrals/metrics/lending-accuracy?include_sandbox=true", headers=ADMIN).json()
+    m = client.get("/admin/referrals/metrics/lending-accuracy?include_sandbox=true", headers=ADMIN).json()
     assert m["decline_reasons"].get("collateral", 0) >= 1
 
 
