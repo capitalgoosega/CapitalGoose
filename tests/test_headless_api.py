@@ -256,3 +256,16 @@ def test_live_widget_sessions_blocked_until_consent_text_approved(monkeypatch):
     monkeypatch.delenv("CONSENT_TEXT_APPROVED", raising=False)
     live = client.post("/admin/partners", json={"name": "Live Widget Partner", "mode": "live"}, headers=ADMIN).json()["api_key"]
     assert client.post("/v1/widget-sessions", json={}, headers={"X-API-Key": live}).status_code == 503
+
+
+def test_lender_loan_limits_validation_and_clearing():
+    made = client.post("/admin/lenders/", json={"name": "Limit Test Bank", "min_loan_amount": 25000,
+                                                "max_loan_amount": 400000}, headers=ADMIN)
+    assert made.status_code in (200, 201), made.text
+    lid = made.json()["id"]
+    assert client.post("/admin/lenders/", json={"name": "Bad Limit Bank", "min_loan_amount": -5}, headers=ADMIN).status_code == 422
+    assert client.patch(f"/admin/lenders/{lid}", json={"max_loan_amount": 0}, headers=ADMIN).status_code == 422
+    assert client.patch(f"/admin/lenders/{lid}", json={"min_loan_amount": 500000}, headers=ADMIN).status_code == 422   # min above max
+    cleared = client.patch(f"/admin/lenders/{lid}", json={"min_loan_amount": None, "max_loan_amount": None}, headers=ADMIN)
+    assert cleared.status_code == 200
+    assert cleared.json()["min_loan_amount"] is None and cleared.json()["max_loan_amount"] is None   # blank = no limit
