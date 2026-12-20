@@ -84,6 +84,7 @@ with engine.connect() as conn:
 SEED_LENDERS = [
     dict(
         name="AFN (Advance Financial)",
+        min_loan_amount=10000, max_loan_amount=5000000,   # per Kenny via Karon, Dec 2026
         contact_email="eberry@afnllc.com",
         min_credit_score=650, max_credit_score=850,
         allowed_states="ALL", geography_status="confirmed",
@@ -94,6 +95,7 @@ SEED_LENDERS = [
     ),
     dict(
         name="Celtic Bank",
+        min_loan_amount=50000, max_loan_amount=5000000,   # per Kenny via Karon, Dec 2026
         contact_email="BSmith@celticbank.com",
         min_credit_score=680, max_credit_score=850,
         allowed_states="ALL", geography_status="confirmed",
@@ -124,6 +126,7 @@ SEED_LENDERS = [
     dict(
         # Minnesota only for now, per Karon.
         name="Scale Bank",
+        # Loan limits: Kenny is not sure yet. Left blank, so no limit is enforced.
         contact_email="ann.franklin@scale.bank",
         min_credit_score=680, max_credit_score=850,
         allowed_states="MN", geography_status="provisional",
@@ -133,6 +136,7 @@ SEED_LENDERS = [
     ),
     dict(
         name="United Midwest",
+        min_loan_amount=20000, max_loan_amount=150000,   # per Kenny via Karon, Dec 2026
         contact_email="loanservicing@umwsb.com",
         min_credit_score=680, max_credit_score=850,
         allowed_states="ALL", geography_status="confirmed",
@@ -142,6 +146,7 @@ SEED_LENDERS = [
     ),
     dict(
         name="South State Bank",
+        min_loan_amount=20000, max_loan_amount=500000,   # per Kenny via Karon, Dec 2026
         contact_email="ddwarika@southstatebank.com",
         min_credit_score=680, max_credit_score=850,
         allowed_states="GA", geography_status="confirmed",
@@ -153,6 +158,7 @@ SEED_LENDERS = [
         # The sheet only says "South East". This state list is an assumption
         # and needs confirming. Edit it with PATCH /admin/lenders/{id}.
         name="HTB",
+        min_loan_amount=20000, max_loan_amount=500000,   # per Kenny via Karon, Dec 2026
         contact_email="brian.moon@htb.com",
         min_credit_score=680, max_credit_score=850,
         allowed_states="AL,FL,GA,KY,MS,NC,SC,TN,VA,WV", geography_status="provisional",
