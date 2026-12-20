@@ -4,7 +4,7 @@ Capital Goose sits inside other companies' apps (contractor software, CPAs, cham
 When a customer taps "see what you qualify for," the engine:
 
 1. collects consent,
-2. runs a credit step (self-reported ranges today; a real provider later),
+2. runs a credit step (self-reported credit ranges at launch; a credit bureau later),
 3. matches ONE best-fit lender,
 4. collects documents,
 5. hands the file to the lender and tracks it to **funded**,
@@ -28,14 +28,28 @@ pip install -r requirements.txt
 python -m uvicorn app.main:app --reload
 ```
 
-It uses a local SQLite file by default. Production uses Postgres via `DATABASE_URL`.
+It uses a local SQLite file (`lsp.db`) by default, and no other settings are needed to start it. Production uses
+Postgres via `DATABASE_URL`.
+
+## Database migrations
+
+Schema changes are Alembic migrations in `migrations/versions/`, and they run automatically at startup:
+
+- a brand-new database is built from the models and marked up to date;
+- an existing one runs each migration it hasn't had yet, exactly once (Alembic records them in `alembic_version`).
+
+To change the schema, edit the model, then run `alembic revision -m "what changed"` and write the upgrade by hand.
+Production's first deploy with Alembic runs `0001_baseline` (the statements `main.py` used to run on every start,
+all safe to repeat) and `0002_enable_all_lenders`.
 
 ## Tests
 
 ```bash
 pytest tests/test_engine_pure.py        # fast, no server needed
-pytest tests/test_headless_api.py       # integration tests (never run in CI yet)
+pytest tests/test_headless_api.py       # integration tests (SQLite by default; set DATABASE_URL for Postgres)
 ```
+
+CI runs everything on both SQLite and Postgres.
 
 `scripts/smoke_test.py` runs an end-to-end check against a deployment using a sandbox partner.
 It needs `ADMIN_API_KEY` in your environment. Never paste keys into chat or commit them.
@@ -52,16 +66,25 @@ Keep it off in production unless you are showing it.
 | `app/api/` | HTTP routes: partner API, widget, check-in, admin, demo |
 | `app/engine/` | Business logic: referrals, consent, credit, documents, handoff, follow-ups |
 | `app/models/`, `app/schemas/` | Database tables and request/response shapes |
-| `app/services/` | Email sending |
+| `app/services/` | Email, eligibility, encryption, documents |
+| `app/db/`, `migrations/` | Database connection and Alembic migrations |
 | `docs/` | API documentation |
 | `scripts/` | Smoke test and webhook test helpers |
 | `tests/` | Pure and integration tests |
 
+## Before taking live customers
+
+Call `GET /admin/readiness` (with `X-Admin-Key`) on production. It lists every setting that still needs fixing;
+the same list is logged at startup. An empty list means ready.
+
 ## Key settings (environment variables)
 
-`DATABASE_URL`, `ADMIN_API_KEY`, `CREDIT_PROVIDER` (`self_reported` or `simulated`),
-`CONSENT_TEXT_APPROVED`, `DEMO_ENABLED`, `SENDER_EMAIL`, `REPLY_TO_EMAIL`,
-`TEST_MODE`, `TEST_RECIPIENT_EMAIL`, `DOCUMENT_ENCRYPTION_KEY`, `DISABLE_FOLLOWUPS`.
+`DATABASE_URL`, `ADMIN_API_KEY` (32+ characters), `CREDIT_PROVIDER` (`self_reported` for launch; `simulated` is
+sandbox-only), `CONSENT_APPROVED_VERSION` (the consent version counsel approved, e.g. `widget-2026-12-sr-v1`),
+`DEMO_ENABLED`, `SENDER_EMAIL`, `REPLY_TO_EMAIL`, `TEST_MODE`, `TEST_RECIPIENT_EMAIL`,
+`DOCUMENT_ENCRYPTION_KEY` (keep a backup: lose it and stored documents can't be read), `DISABLE_FOLLOWUPS`,
+`CAPITAL_GOOSE_WEBHOOK_KEY` (Zapier webhooks are refused until it's set), `REDIS_URL` (needed before running more
+than one replica, so rate limits are shared).
 
 ## Working rules
 

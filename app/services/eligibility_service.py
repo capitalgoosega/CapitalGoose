@@ -155,13 +155,17 @@ def save_financials(db, application_id, fin):
 
 def evaluate_lenders(db, application_id, credit_score, state, fin, pfs_uploaded, loan_amount=None):
     """
-    Checks the applicant against every active lender, saves the result
+    Checks the applicant against every active, verified lender that has a contact email, saves the result
     and reasons for each, and returns the eligible lenders, best fit first
     (highest minimum credit score, then name).
     """
     lenders = (
         db.query(BankProfile)
         .filter(BankProfile.active == True)  # noqa: E712
+        # Only lenders we've verified and can actually hand a file to.
+        .filter(BankProfile.verified == True)  # noqa: E712
+        .filter(BankProfile.contact_email.isnot(None))
+        .filter(BankProfile.contact_email != "")
         .order_by(BankProfile.id)
         .all()
     )

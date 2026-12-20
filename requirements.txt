@@ -11,3 +11,5 @@ boto3
 email-validator
 cryptography
 psycopg[binary]
+alembic
+redis

@@ -6,8 +6,9 @@ applicant's consent in their UI, calls us, and gets back a prequalification nami
 ## Auth
 Send `X-API-Key: cg_<mode>_...` on every `/v1` call. Keys are issued by us
 (`POST /admin/partners`), shown once, and stored only as a hash. `sandbox` keys use
-**simulated** credit data (random scores — never for real applicants). `live` keys are
-refused (503) until a real credit provider is configured (`CREDIT_PROVIDER`).
+**simulated** credit data (random scores — never for real applicants) unless `CREDIT_PROVIDER=self_reported`.
+`live` keys are refused (503) while the provider is `simulated`, and until the consent wording in use is
+approved (see **Consent** below).
 Limit: 120 requests/minute per partner.
 
 ## Submit a referral
@@ -22,17 +23,32 @@ Limit: 120 requests/minute per partner.
                "years_in_business": 5, "annual_revenue": 900000,
                "annual_net_operating_income": 300000, "annual_debt_payments": 100000},
   "loan": {"amount": 250000, "type": "sba_7a"},
-  "consent": {"accepted": true, "signer_name": "", "consent_version": "2026-10-v1",
+  "consent": {"accepted": true, "signer_name": "", "consent_version": "widget-2026-12-sr-v1",
               "captured_at": "2026-11-22T13:00:00Z", "ip_address": "applicant's IP"}
 }
 ```
-`consent.accepted` must be `true`; nothing is pulled without it. Under-18 applicants are declined
+`consent.accepted` must be `true`; nothing is pulled without it. Live partners must send the
+`consent_version` from `GET /v1/consent` (anything else is refused with 422). Under-18 applicants are declined
 before any credit pull. DOB and address are used for the check/pull and **not stored**.
 The credit score is never returned to partners.
 
 Response: `referral_id`, `status`, `prequalification {matched, lender, likely_range, reasons, blockers}`, `timeline`.
 `likely_range` is `{min,max}` from the matched lender's loan-size limits, or `null` when none are configured
 (set them with `PATCH /admin/lenders/{id}` `min_loan_amount` / `max_loan_amount`; unset = not enforced).
+Only lenders that are **active**, **verified** and have a **contact email** are matched. A lender added through
+`POST /admin/lenders` starts unverified: set `verified: true` with `PATCH /admin/lenders/{id}` once its terms are confirmed.
+
+## Consent
+
+`GET /v1/consent` returns `{consent_version, text, paragraphs, approved}`: the exact wording to show the applicant
+before they submit, and the version to send back as `consent.consent_version`. The wording follows
+`CREDIT_PROVIDER`: in `self_reported` mode it says no credit report is pulled; otherwise it is the bureau
+(soft-pull) wording. Both texts live in `app/engine/consent.py`.
+
+Approval is per version. Live referrals and live widget sessions are refused (503) until
+`CONSENT_APPROVED_VERSION` on Railway equals the version in use (set it only after counsel signs off on that
+exact text). The older `CONSENT_TEXT_APPROVED=true` still works, but only ever approves the November bureau
+wording, so a changed text can never go live on an old approval.
 
 ## Read status
 `GET /v1/referrals/{referral_id}` and `GET /v1/referrals?external_ref=&status=`
@@ -59,8 +75,7 @@ For partners with no UI of their own, or who want the consent screen to be ours.
    the IP — the browser can't supply them). The referral is created under your partner and the result page is shown.
    Check status with `GET /v1/referrals?external_ref=...` or webhooks, then continue with documents + submit.
 
-Live partners can't mint sessions until `CONSENT_TEXT_APPROVED=true` is set — only after counsel approves the
-wording in `app/engine/consent.py` (it is a placeholder today).
+Live partners can't mint sessions until the wording in use is approved (`CONSENT_APPROVED_VERSION`, see **Consent**).
 
 ## Documents and handoff
 Once a referral is `prequalified`:
@@ -92,16 +107,21 @@ Reject if `t` is more than 5 minutes old. Any 2xx acknowledges; otherwise we ret
 (1m, 5m, 30m, 2h, 12h). Payloads contain ids and status only.
 
 ## Internal (X-Admin-Key)
+- `GET /admin/readiness` — configuration problems to fix before taking live customers (empty list = ready).
+  The same list is logged as warnings at startup.
 - `POST/GET /admin/partners`, `/{id}/rotate-key`, `/{id}/revoke`, `PUT /{id}/webhook`
 - `GET /admin/referrals`, `POST /admin/referrals/{id}/status` (record lender milestones)
 - `GET /admin/referrals/metrics/lending-accuracy` — funded ÷ fully submitted, with sample size
 - `GET /admin/referrals/webhooks/deliveries`, `POST .../{event_id}/retry`
 
-## Not built yet (next slices)
-Real credit provider (CRS/Array), loan-size ranges per lender, hosted pre-qual form + embeddable
-widget (needs short-lived widget tokens so API keys never sit in a browser), automated weekly lender
-follow-ups, 30/60/90-day borrower check-ins, partner portal, local-model document extraction, de-identified outcome dataset.
-Counsel must sign off on the consent wording, FCRA permissible purpose, and Form 159 terms before any live pull.
+## Not built yet
+
+- A real credit bureau provider (CRS, Array…). Launch uses self-reported ranges.
+- Partner self-service portal (partners are set up through `/admin/partners`).
+- Document data extraction.
+
+Before any bureau pull, counsel must sign off on the bureau consent wording, FCRA permissible purpose and
+Form 159 terms.
 
 ## Self-reported credit ranges (no bureau)
 
@@ -112,8 +132,8 @@ live partner keys while no bureau is contracted.
 - API: add `applicant.credit_band` — one of `below_580`, `580_649`, `650_679`, `680_719`, `720_plus` (required in this mode).
 - Hosted widget: a range selector appears automatically.
 - Responses carry `prequalification.credit_basis` (`"self_reported"` vs a bureau name) so you can show the right caveat.
-- The consent wording must be attorney-reviewed for this mode before `CONSENT_TEXT_APPROVED=true`.
-- Switch to a bureau later by changing `CREDIT_PROVIDER`; nothing else changes.
+- This mode uses its own consent wording (`widget-2026-12-sr-v1`), which counsel must approve before you set `CONSENT_APPROVED_VERSION` to it.
+- Switch to a bureau later by changing `CREDIT_PROVIDER`. The bureau consent wording then applies, and it needs its own approval.
 
 ## Finishing inside the hosted widget
 

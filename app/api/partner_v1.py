@@ -21,7 +21,7 @@ from app.engine.documents import DOC_TYPES, MAX_BYTES, check_upload
 from app.engine.handoff_service import HandoffError, document_summary, handoff, store_document
 from app.engine.referral_service import EngineUnavailable, create_referral, serialize_referral
 from app.engine import statuses as S
-from app.engine.consent import consent_text_approved
+from app.engine.consent import consent_text_approved, current_consent
 from app.engine.lender_links import hash_link_token
 from app.engine.security import hash_api_key
 from app.engine.widget_rules import SESSION_TTL_MINUTES, clean_prefill, valid_origin
@@ -30,7 +30,7 @@ from app.schemas.partner_api import ReferralCreate
 
 router = APIRouter()
 
-_limiter = SlidingWindowLimiter(limit=120, window_seconds=60)
+_limiter = SlidingWindowLimiter(limit=120, window_seconds=60, name="partner")
 
 
 def require_partner(x_api_key: str = Header(None), db: Session = Depends(get_db)) -> Partner:
@@ -63,6 +63,12 @@ def submit_referral(
     partner: Partner = Depends(require_partner),
     db: Session = Depends(get_db),
 ):
+    if partner.mode == "live":
+        version, _ = current_consent()
+        if not consent_text_approved():
+            raise HTTPException(status_code=503, detail="The consent wording is awaiting legal approval, so live referrals are disabled")
+        if payload.consent.consent_version != version:
+            raise HTTPException(status_code=422, detail=f"consent.consent_version must be '{version}'. Show the applicant the wording from GET /v1/consent.")
     try:
         referral, created = create_referral(
             db, partner, payload, idempotency_key=idempotency_key, partner_ip=_client_ip(request)
@@ -80,6 +86,13 @@ def submit_referral(
     body = serialize_referral(db, referral)
     body["idempotent_replay"] = not created
     return body
+
+
+@router.get("/consent", tags=["partner-api"])
+def get_consent(partner: Partner = Depends(require_partner)):
+    """The exact consent wording to show applicants, and the version to send back in consent.consent_version."""
+    version, text = current_consent()
+    return {"consent_version": version, "text": text, "paragraphs": text.split("\n\n"), "approved": consent_text_approved()}
 
 
 @router.get("/referrals/{referral_id}", tags=["partner-api"])

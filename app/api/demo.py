@@ -26,7 +26,7 @@ from app.models.partner import Partner, Referral, WidgetSession
 
 router = APIRouter()
 DEMO_PARTNER = "Demo: BuildRight Contractor Software"
-_limiter = SlidingWindowLimiter(limit=40, window_seconds=60)
+_limiter = SlidingWindowLimiter(limit=40, window_seconds=60, name="demo")
 
 
 def _base(request: Request = None):

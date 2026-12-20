@@ -1,3 +1,4 @@
+import pytest
 import hashlib
 
 from app.engine import statuses as S
@@ -314,3 +315,68 @@ def test_needs_response_only_for_quiet_open_files_and_handles_naive_dates():
     assert not needs_response(S.FUNDED, now - timedelta(days=60), now)
     assert not needs_response(S.PREQUALIFIED, now - timedelta(days=60), now)     # not with the bank yet
     assert needs_response(S.APPROVED, datetime(2026, 11, 1), now)                # naive timestamp is treated as UTC
+
+
+# --- Consent wording follows the credit provider; approval is per version ---
+
+def test_self_reported_mode_uses_self_reported_wording(monkeypatch):
+    from app.engine import consent
+    monkeypatch.setenv("CREDIT_PROVIDER", "self_reported")
+    version, text = consent.current_consent()
+    assert version == consent.SELF_REPORTED_CONSENT_VERSION
+    assert "does not obtain my credit report" in text
+    assert "authorize Capital Goose and the lenders it works with to obtain" not in text
+
+
+def test_bureau_wording_when_not_self_reported(monkeypatch):
+    from app.engine import consent
+    monkeypatch.setenv("CREDIT_PROVIDER", "simulated")
+    assert consent.current_consent()[0] == consent.BUREAU_CONSENT_VERSION
+
+
+def test_old_approval_flag_never_approves_the_new_wording(monkeypatch):
+    from app.engine import consent
+    monkeypatch.setenv("CREDIT_PROVIDER", "self_reported")
+    monkeypatch.delenv("CONSENT_APPROVED_VERSION", raising=False)
+    monkeypatch.setenv("CONSENT_TEXT_APPROVED", "true")
+    assert not consent.consent_text_approved()
+    monkeypatch.setenv("CONSENT_APPROVED_VERSION", "widget-2026-11-v2")   # approving the wrong version
+    assert not consent.consent_text_approved()
+    monkeypatch.setenv("CONSENT_APPROVED_VERSION", consent.SELF_REPORTED_CONSENT_VERSION)
+    assert consent.consent_text_approved()
+
+
+def test_old_approval_flag_still_approves_bureau_wording(monkeypatch):
+    from app.engine import consent
+    monkeypatch.setenv("CREDIT_PROVIDER", "simulated")
+    monkeypatch.delenv("CONSENT_APPROVED_VERSION", raising=False)
+    monkeypatch.setenv("CONSENT_TEXT_APPROVED", "true")
+    assert consent.consent_text_approved()
+
+
+# --- Shared (Redis) rate limiting ---
+
+def test_redis_limiter_shares_counts_across_instances(monkeypatch):
+    fakeredis = pytest.importorskip("fakeredis")
+    from app.engine import ratelimit
+    server = fakeredis.FakeRedis()
+    monkeypatch.setattr(ratelimit, "_redis_client", server)
+    monkeypatch.setattr(ratelimit, "_redis_checked", True)
+    a = ratelimit.SlidingWindowLimiter(2, 60, name="t")
+    b = ratelimit.SlidingWindowLimiter(2, 60, name="t")   # a second replica
+    assert a.allow("k") and b.allow("k")
+    assert not a.allow("k") and not b.allow("k")
+    assert a.allow("other-key")
+
+
+def test_limiter_falls_back_locally_when_redis_is_down(monkeypatch):
+    from app.engine import ratelimit
+
+    class Broken:
+        def pipeline(self):
+            raise ConnectionError("down")
+
+    monkeypatch.setattr(ratelimit, "_redis_client", Broken())
+    monkeypatch.setattr(ratelimit, "_redis_checked", True)
+    lim = ratelimit.SlidingWindowLimiter(1, 60, name="t2")
+    assert lim.allow("k") and not lim.allow("k")

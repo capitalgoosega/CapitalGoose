@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.engine.consent import CONSENT_TEXT, CONSENT_VERSION
+from app.engine.consent import current_consent
 from app.engine.lender_links import hash_link_token
 from app.engine.ratelimit import SlidingWindowLimiter
 from app.engine.referral_service import EngineUnavailable, create_referral, serialize_referral
@@ -33,7 +33,7 @@ from app.models.partner import Partner, Referral, ReferralCashflow, WidgetSessio
 from app.schemas.partner_api import ReferralCreate
 
 router = APIRouter()
-_limiter = SlidingWindowLimiter(limit=60, window_seconds=60)
+_limiter = SlidingWindowLimiter(limit=60, window_seconds=60, name="widget")
 
 _CSS = """
 body{font-family:system-ui,sans-serif;margin:0;padding:16px;color:#0f172a;background:#fff}
@@ -209,7 +209,7 @@ def _form_html(sess, partner):
 <div class='row'><div>{_field('amount','Amount requested ($)',g('loan_amount'),'number','min=1')}</div>
 <div><label>Type<select name='loan_type' id='loan_type'>{opts}</select></label></div></div>
 {_coach_block(selected)}
-<div class='consent'>{''.join('<p>' + escape(part) + '</p>' for part in CONSENT_TEXT.split(chr(10) * 2))}</div>
+<div class='consent'>{''.join('<p>' + escape(part) + '</p>' for part in current_consent()[1].split(chr(10) * 2))}</div>
 <div class='chk'><input type='checkbox' name='consent' id='consent' required><label for='consent'>I have read and agree to the above.</label></div>
 {_field('signer_name','Type your full name as your signature')}
 <div class='err' id='err' role='alert'></div>
@@ -407,7 +407,7 @@ async def submit(token: str, request: Request, db: Session = Depends(get_db)):
         "consent": {
             "accepted": body.get("consent_accepted") is True,
             "signer_name": str(body.get("signer_name") or ""),
-            "consent_version": CONSENT_VERSION,            # OUR wording and version, not the browser's
+            "consent_version": current_consent()[0],        # OUR wording and version, not the browser's
             "captured_at": datetime.now(timezone.utc).isoformat(),
             "ip_address": _client_ip(request),
         },
