@@ -20,7 +20,10 @@ from app.services.cognito_payload import (
 
 router = APIRouter()
 logger = logging.getLogger("capitalgoose.webhook")
-WEBHOOK_SECRET = os.environ["CAPITAL_GOOSE_WEBHOOK_KEY"]
+def _webhook_secret() -> str:
+    # Read at request time: if CAPITAL_GOOSE_WEBHOOK_KEY is unset, the Zapier
+    # endpoints refuse every call (fail closed) instead of crashing startup.
+    return os.environ.get("CAPITAL_GOOSE_WEBHOOK_KEY", "")
 
 # Separate secret for Cognito's direct "Post JSON" webhook. Cognito can't send
 # custom headers, so it travels in the URL (?key=...). Read at request time so
@@ -29,7 +32,8 @@ COGNITO_TOKEN_ENV = "COGNITO_WEBHOOK_TOKEN"
 
 
 def _require_webhook_key(received_key: str):
-    if not received_key or not hmac.compare_digest(received_key, WEBHOOK_SECRET):
+    secret = _webhook_secret()
+    if not secret or not received_key or not hmac.compare_digest(received_key, secret):
         logger.warning("webhook auth failed")
         raise HTTPException(status_code=401, detail="invalid_webhook_key")
 
@@ -123,13 +127,9 @@ async def zapier_application_webhook(
 ):
     request_id = str(uuid.uuid4())
 
-    received_key = x_capital_goose_webhook_key or ""
-    logger.warning(
-        "zapier webhook key check request_id=%s received_len=%d expected_len=%d received_last4=%s expected_last4=%s",
-        request_id, len(received_key), len(WEBHOOK_SECRET), received_key[-4:], WEBHOOK_SECRET[-4:]
-    )
-    if not x_capital_goose_webhook_key or not hmac.compare_digest(
-        x_capital_goose_webhook_key, WEBHOOK_SECRET
+    secret = _webhook_secret()
+    if not secret or not x_capital_goose_webhook_key or not hmac.compare_digest(
+        x_capital_goose_webhook_key, secret
     ):
         logger.warning("zapier webhook auth failed request_id=%s", request_id)
         raise HTTPException(status_code=401, detail="invalid_webhook_key")

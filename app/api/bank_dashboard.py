@@ -30,7 +30,7 @@ from app.services.audit_service import log_event
 from app.services.auth_service import verify_token
 
 router = APIRouter()
-_write_limiter = SlidingWindowLimiter(limit=30, window_seconds=60)
+_write_limiter = SlidingWindowLimiter(limit=30, window_seconds=60, name="bank_write")
 
 LOAN_TYPE_LABELS = {"sba_7a": "SBA 7(a)", "sba_504": "SBA 504", "equipment": "Equipment",
                     "working_capital": "Working capital", "other": "Other"}

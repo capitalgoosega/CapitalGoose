@@ -5,6 +5,7 @@ from app.api import (
     admin_partners, admin_referrals, partner_v1, lender_status, widget, checkin, demo, bank_dashboard,
 )
 from app.api.admin_auth import require_admin
+from app.db.session import get_db
 
 router = APIRouter()
 
@@ -35,3 +36,11 @@ router.include_router(demo.router, prefix="/demo")
 
 # Hosted pre-qual form + iframe widget: single-use session token in the URL, no API key in the browser
 router.include_router(widget.router, prefix="/widget")
+
+
+@router.get("/admin/readiness", dependencies=[Depends(require_admin)], tags=["admin"])
+def launch_readiness(db=Depends(get_db)):
+    """Configuration problems to fix before taking live customers. Empty list means ready."""
+    from app.core.readiness import readiness_problems
+    problems = readiness_problems(db)
+    return {"ready": not problems, "problems": problems}

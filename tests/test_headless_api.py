@@ -13,7 +13,8 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("httpx")
 
 _tmp = tempfile.mkdtemp()
-os.environ.setdefault("DATABASE_URL", f"sqlite:///{_tmp}/test.db")
+if not os.environ.get("DATABASE_URL"):
+    os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["DOCUMENT_ENCRYPTION_KEY"] = "WZ5vNlo4JqkJ2m6n2XQ8gXx0bq0H0m1y8o9K1b2c3d4="  # test-only Fernet key
 os.environ["CREDIT_PROVIDER"] = "simulated"
 
@@ -97,9 +98,13 @@ def test_partners_cannot_see_each_others_referrals(sandbox_key):
     assert client.get(f"/v1/referrals/{ref_id}", headers={"X-API-Key": other}).status_code == 404
 
 
-def test_live_key_refused_while_credit_provider_is_simulated():
+def test_live_key_refused_while_credit_provider_is_simulated(monkeypatch):
+    from app.engine.consent import current_consent
+    monkeypatch.setenv("CONSENT_APPROVED_VERSION", current_consent()[0])   # get past the consent gate
     live = client.post("/admin/partners", json={"name": "Live Partner", "mode": "live"}, headers=ADMIN).json()["api_key"]
-    r = client.post("/v1/referrals", json=_payload(), headers={"X-API-Key": live})
+    body = _payload()
+    body["consent"]["consent_version"] = current_consent()[0]
+    r = client.post("/v1/referrals", json=body, headers={"X-API-Key": live})
     assert r.status_code == 503
 
 
@@ -282,3 +287,60 @@ def test_seeded_loan_limits_match_what_the_lenders_told_us():
     assert limits["Scale Bank"] == (None, None)     # not confirmed yet: no limit enforced
     for lo, hi in limits.values():
         assert lo is None or hi is None or lo <= hi
+
+
+def test_consent_endpoint_and_live_referrals_need_current_approved_wording(monkeypatch):
+    from app.engine.consent import current_consent
+    monkeypatch.setenv("CREDIT_PROVIDER", "self_reported")
+    live = client.post("/admin/partners", json={"name": "Live SR Partner", "mode": "live"}, headers=ADMIN).json()["api_key"]
+    got = client.get("/v1/consent", headers={"X-API-Key": live}).json()
+    assert got["consent_version"] == current_consent()[0] and got["approved"] is False
+    body = _payload()
+    body["applicant"]["credit_band"] = "720_plus"
+    body["consent"]["consent_version"] = got["consent_version"]
+    monkeypatch.delenv("CONSENT_APPROVED_VERSION", raising=False)
+    assert client.post("/v1/referrals", json=body, headers={"X-API-Key": live}).status_code == 503   # not approved yet
+    monkeypatch.setenv("CONSENT_APPROVED_VERSION", got["consent_version"])
+    body["consent"]["consent_version"] = "some-old-wording"
+    assert client.post("/v1/referrals", json=body, headers={"X-API-Key": live}).status_code == 422   # wrong wording
+    body["consent"]["consent_version"] = got["consent_version"]
+    body["external_ref"] = "live-sr-1"
+    r = client.post("/v1/referrals", json=body, headers={"X-API-Key": live})
+    assert r.status_code == 201, r.text
+    assert r.json()["prequalification"]["credit_basis"] == "self_reported"
+
+
+def test_widget_shows_self_reported_wording(monkeypatch, sandbox_key):
+    monkeypatch.setenv("CREDIT_PROVIDER", "self_reported")
+    token = client.post("/v1/widget-sessions", json={}, headers={"X-API-Key": sandbox_key}).json()["token"]
+    page = client.get(f"/widget/{token}").text
+    assert "does not obtain my credit report" in page
+
+
+def test_all_seeded_lenders_enabled_but_unverified_or_unreachable_never_match():
+    from app.db.session import SessionLocal
+    from app.models.application import Application
+    from app.models.bank_profile import BankProfile
+    from app.services.eligibility_service import evaluate_lenders
+    db = SessionLocal()
+    try:
+        seeded = db.query(BankProfile).filter(BankProfile.name.in_(["KeyBank", "TD Bank", "Celtic Bank", "HTB"])).all()
+        assert seeded and all(l.active and l.verified for l in seeded)
+        db.add(BankProfile(name="Unverified Test Bank", contact_email="x@example.com", min_credit_score=300,
+                           max_credit_score=850, allowed_states="ALL", verified=False, active=True))
+        app_row = Application(name="Test", email="t@example.com", loan_amount=100_000, status="test")
+        db.add(app_row)
+        db.commit()
+        fin = {"years_in_business": 10, "annual_revenue": 5_000_000, "annual_net_operating_income": 2_000_000,
+               "annual_debt_payments": 10_000, "dscr": 200.0}
+        names = {l.name for l in evaluate_lenders(db, app_row.id, 800, "GA", fin, True, 100_000)}
+        assert "Unverified Test Bank" not in names
+        assert "KeyBank" not in names and "TD Bank" not in names   # no contact email / states yet
+    finally:
+        db.close()
+
+
+def test_readiness_endpoint():
+    r = client.get("/admin/readiness", headers=ADMIN)
+    assert r.status_code == 200 and isinstance(r.json()["problems"], list)
+    assert client.get("/admin/readiness").status_code == 401

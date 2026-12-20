@@ -22,6 +22,7 @@ def choose_lender(db, credit_score: int, applicant_state: str = None):
     candidates = (
         db.query(BankProfile)
         .filter(BankProfile.active == True)  # noqa: E712
+        .filter(BankProfile.verified == True)  # noqa: E712
         .filter(BankProfile.min_credit_score <= credit_score)
         .filter(BankProfile.max_credit_score >= credit_score)
         .all()

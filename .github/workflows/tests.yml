@@ -8,6 +8,14 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - database: postgres
+            database_url: postgresql+psycopg://cg:cg@localhost:5432/cg_test
+          - database: sqlite
+            database_url: sqlite:///./ci-test.db
     services:
       postgres:
         image: postgres:16
@@ -23,7 +31,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql+psycopg://cg:cg@localhost:5432/cg_test
+      DATABASE_URL: ${{ matrix.database_url }}
       DISABLE_FOLLOWUPS: "1"
     steps:
       - uses: actions/checkout@v4
@@ -31,5 +39,5 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements.txt pytest
+      - run: pip install -r requirements.txt pytest fakeredis
       - run: python -m pytest tests -q
