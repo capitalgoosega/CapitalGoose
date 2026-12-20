@@ -153,6 +153,11 @@ def test_loan_range_checks():
     assert check_loan_amount(50_000, 500_000, 900_000)[0] == "fail"
     assert check_loan_amount(50_000, None, 60_000)[0] == "pass"      # open-ended
     assert check_loan_amount(50_000, 500_000, None)[0] == "unknown"
+    assert check_loan_amount(50_000, 500_000, 50_000)[0] == "pass"   # exactly the minimum is allowed
+    assert check_loan_amount(50_000, 500_000, 500_000)[0] == "pass"  # exactly the maximum is allowed
+    assert check_loan_amount(50_000, 500_000, 49_999)[0] == "fail"
+    assert check_loan_amount(50_000, 500_000, 500_001)[0] == "fail"
+    assert check_loan_amount(None, 500_000, 1_000)[0] == "pass"      # no minimum
     assert likely_range(None, None) is None
     assert likely_range(50_000, 500_000) == {"min": 50_000, "max": 500_000}
 

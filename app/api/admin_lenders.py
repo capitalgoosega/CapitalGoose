@@ -20,6 +20,12 @@ def _check_status(value):
     return value
 
 
+def _check_amount(value):
+    if value is not None and value <= 0:
+        raise ValueError("loan amounts must be greater than 0 (leave blank for no limit)")
+    return value
+
+
 class LenderCreate(BaseModel):
     name: str
     contact_email: Optional[EmailStr] = None
@@ -39,6 +45,7 @@ class LenderCreate(BaseModel):
 
     _v_states = field_validator("allowed_states")(lambda cls, v: _check_states(v))
     _v_status = field_validator("geography_status")(lambda cls, v: _check_status(v))
+    _v_amounts = field_validator("min_loan_amount", "max_loan_amount")(lambda cls, v: _check_amount(v))
 
 
 class LenderUpdate(BaseModel):
@@ -63,6 +70,7 @@ class LenderUpdate(BaseModel):
 
     _v_states = field_validator("allowed_states")(lambda cls, v: _check_states(v))
     _v_status = field_validator("geography_status")(lambda cls, v: _check_status(v))
+    _v_amounts = field_validator("min_loan_amount", "max_loan_amount")(lambda cls, v: _check_amount(v))
 
 
 def lender_to_dict(b: BankProfile):
