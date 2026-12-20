@@ -269,3 +269,16 @@ def test_lender_loan_limits_validation_and_clearing():
     cleared = client.patch(f"/admin/lenders/{lid}", json={"min_loan_amount": None, "max_loan_amount": None}, headers=ADMIN)
     assert cleared.status_code == 200
     assert cleared.json()["min_loan_amount"] is None and cleared.json()["max_loan_amount"] is None   # blank = no limit
+
+
+def test_seeded_loan_limits_match_what_the_lenders_told_us():
+    from app.main import SEED_LENDERS
+    limits = {l["name"]: (l.get("min_loan_amount"), l.get("max_loan_amount")) for l in SEED_LENDERS}
+    assert limits["AFN (Advance Financial)"] == (10_000, 5_000_000)
+    assert limits["Celtic Bank"] == (50_000, 5_000_000)
+    assert limits["United Midwest"] == (20_000, 150_000)
+    assert limits["South State Bank"] == (20_000, 500_000)
+    assert limits["HTB"] == (20_000, 500_000)
+    assert limits["Scale Bank"] == (None, None)     # not confirmed yet: no limit enforced
+    for lo, hi in limits.values():
+        assert lo is None or hi is None or lo <= hi
