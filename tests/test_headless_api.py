@@ -4,7 +4,7 @@ Skipped automatically where FastAPI/SQLAlchemy aren't installed.
 """
 import os
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -344,3 +344,105 @@ def test_readiness_endpoint():
     r = client.get("/admin/readiness", headers=ADMIN)
     assert r.status_code == 200 and isinstance(r.json()["problems"], list)
     assert client.get("/admin/readiness").status_code == 401
+
+
+# ---- direct customers (capitalgoose.io -> /apply) -----------------------------
+
+def _go_live(monkeypatch):
+    from app.engine.consent import current_consent
+    monkeypatch.setenv("CREDIT_PROVIDER", "self_reported")
+    monkeypatch.setenv("CONSENT_APPROVED_VERSION", current_consent()[0])
+
+
+def test_apply_paused_until_consent_approved(monkeypatch):
+    monkeypatch.setenv("CREDIT_PROVIDER", "self_reported")
+    monkeypatch.delenv("CONSENT_APPROVED_VERSION", raising=False)
+    monkeypatch.delenv("CONSENT_TEXT_APPROVED", raising=False)
+    assert client.get("/apply").status_code == 503
+    assert client.post("/apply/start").status_code == 503
+
+
+def test_apply_page_does_not_create_sessions_on_get(monkeypatch):
+    _go_live(monkeypatch)
+    from app.db.session import SessionLocal
+    from app.models.partner import WidgetSession
+    db = SessionLocal()
+    before = db.query(WidgetSession).count()
+    r = client.get("/apply?name=Jane%20Doe")
+    assert r.status_code == 200 and "/apply/start" in r.text and "noindex" in r.text
+    assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    assert db.query(WidgetSession).count() == before   # crawlers following the link create nothing
+    db.close()
+
+
+def test_direct_customer_full_flow(monkeypatch):
+    _go_live(monkeypatch)
+    emails = []
+    monkeypatch.setattr("app.services.email_service.send_email", lambda *a, **k: emails.append((a, k)))
+    start = client.post("/apply/start?name=Jane%20Q%20Doe&email=jane@example.com&business_type=Restaurant"
+                        "&amount=150000&junk=<script>", headers={"Accept": "application/json"})
+    assert start.status_code == 201, start.text
+    url = start.json()["url"]
+    token = url.rsplit("/", 1)[1]
+
+    page = client.get(url)
+    assert page.status_code == 200
+    assert "class='brand'>Capital Goose" in page.text and "Provided on behalf of" not in page.text
+    assert "Jane" in page.text and "Q Doe" in page.text and "150000" in page.text
+    assert "value='restaurant' selected" in page.text and "<script>" not in page.text.split("<script nonce")[0]
+    assert "We do not pull your credit report" in page.text
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+
+    body = _widget_body()
+    body["business"]["industry"] = "restaurant"
+    body["applicant"]["email"] = "jane@example.com"
+    body["applicant"]["first_name"] = "Jane"
+    body["applicant"]["credit_band"] = "720_plus"
+    done = client.post(f"{url}/submit", json=body)
+    assert done.status_code == 200, done.text
+
+    # One result email, with a private link back to the same page.
+    assert len(emails) == 1
+    (to, subject, html), _ = emails[0]
+    assert to == "jane@example.com" and token in html and "Capital Goose" in subject
+
+    from app.db.session import SessionLocal
+    from app.engine.lender_links import hash_link_token
+    from app.models.partner import Partner, Referral, WidgetSession
+    db = SessionLocal()
+    sess = db.query(WidgetSession).filter(WidgetSession.token_hash == hash_link_token(token)).one()
+    expires = sess.expires_at if sess.expires_at.tzinfo else sess.expires_at.replace(tzinfo=timezone.utc)
+    assert expires - datetime.now(timezone.utc) > timedelta(days=6)        # a week to come back
+    ref = db.query(Referral).filter(Referral.id == sess.referral_id).one()
+    partner = db.query(Partner).filter(Partner.id == ref.partner_id).one()
+    assert partner.name == "Capital Goose Direct" and partner.mode == "live"
+    assert ref.industry == "restaurant" if hasattr(ref, "industry") else True
+    db.close()
+
+    result = client.get(url)
+    if "may qualify" in result.text:
+        assert "We emailed you a link" in result.text
+
+
+def test_partner_widget_keeps_partner_wording(sandbox_key):
+    token = client.post("/v1/widget-sessions", json={"prefill": {"industry": "retail"}},
+                        headers={"X-API-Key": sandbox_key}).json()["token"]
+    page = client.get(f"/widget/{token}").text
+    assert "Provided on behalf of Test Partner" in page and "class='brand'" not in page
+    assert "value='retail' selected" in page
+
+
+def test_legacy_cognito_intake_can_be_switched_off(monkeypatch):
+    monkeypatch.setenv("LEGACY_INTAKE_DISABLED", "true")
+    assert client.post("/webhooks/zapier-application", json={}).status_code == 410
+    assert client.post("/webhooks/cognito-application?key=x", json={}).status_code == 410
+    monkeypatch.delenv("LEGACY_INTAKE_DISABLED")
+    assert client.post("/webhooks/zapier-application", json={}).status_code == 401   # back to normal auth
+
+
+def test_prefill_mapping_is_safe():
+    from app.api.apply import prefill_from_params
+    out = prefill_from_params({"name": "Ann Lee", "business_type": "E-commerce store", "amount": "75000",
+                               "ssn": "123", "dob": "1990-01-01", "email": "a@b.co"})
+    assert out == {"first_name": "Ann", "last_name": "Lee", "industry": "ecommerce", "loan_amount": "75000",
+                   "email": "a@b.co"}

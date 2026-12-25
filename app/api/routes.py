@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends
 from app.api import (
+    apply,
     intake, package, applications, webhooks, vault, bank_portal,
     admin_lenders, admin_bank_users, admin_eligibility, admin_access_grants,
     admin_partners, admin_referrals, partner_v1, lender_status, widget, checkin, demo, bank_dashboard,
@@ -36,6 +37,7 @@ router.include_router(demo.router, prefix="/demo")
 
 # Hosted pre-qual form + iframe widget: single-use session token in the URL, no API key in the browser
 router.include_router(widget.router, prefix="/widget")
+router.include_router(apply.router, prefix="/apply")
 
 
 @router.get("/admin/readiness", dependencies=[Depends(require_admin)], tags=["admin"])

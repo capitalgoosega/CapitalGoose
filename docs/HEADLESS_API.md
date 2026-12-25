@@ -135,6 +135,13 @@ live partner keys while no bureau is contracted.
 - This mode uses its own consent wording (`widget-2026-12-sr-v1`), which counsel must approve before you set `CONSENT_APPROVED_VERSION` to it.
 - Switch to a bureau later by changing `CREDIT_PROVIDER`. The bureau consent wording then applies, and it needs its own approval.
 
+## Capital Goose's own customers
+
+`/apply` (public) runs the same hosted form for Capital Goose's direct customers, through the built-in partner
+"Capital Goose Direct". See the README section "Direct customers". The form now asks for the business's
+industry; partners can prefill it with `prefill.industry` (`construction`, `retail`, `restaurant`,
+`professional_services`, `healthcare`, `transportation`, `manufacturing`, `real_estate`, `ecommerce`, `other`).
+
 ## Finishing inside the hosted widget
 
 After a match, the widget shows the required documents and a **Send my file** button, so a partner with no UI of

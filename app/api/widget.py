@@ -11,13 +11,14 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from html import escape
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.engine.consent import current_consent
+from app.engine.direct import DIRECT_RESUME_DAYS, INDUSTRIES, INDUSTRY_KEYS, is_direct
 from app.engine.lender_links import hash_link_token
 from app.engine.ratelimit import SlidingWindowLimiter
 from app.engine.referral_service import EngineUnavailable, create_referral, serialize_referral
@@ -36,7 +37,7 @@ router = APIRouter()
 _limiter = SlidingWindowLimiter(limit=60, window_seconds=60, name="widget")
 
 _CSS = """
-body{font-family:system-ui,sans-serif;margin:0;padding:16px;color:#0f172a;background:#fff}
+body{font-family:system-ui,sans-serif;margin:0 auto;max-width:640px;padding:16px;color:#0f172a;background:#fff}
 h2{margin:0 0 4px}h3{margin:20px 0 6px;font-size:15px;color:#334155}
 label{display:block;font-size:13px;color:#334155;margin-top:10px}
 input,select{width:100%;box-sizing:border-box;font-size:16px;padding:9px;border:1px solid #cbd5e1;border-radius:8px;margin-top:3px}
@@ -52,6 +53,7 @@ button[disabled]{opacity:.6}.err{color:#b91c1c;font-size:14px;margin-top:10px}.m
 .coach{background:#f0fdfa;border:1px solid #99f6e4;border-radius:10px;padding:10px 12px;margin-top:10px;font-size:13px}
 .coach p{margin:4px 0}.coach b{color:#0f766e}
 .tips{background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px 14px;margin-top:12px}
+.brand{font-weight:700;color:#0f766e;font-size:18px;margin-bottom:10px}
 .tips h3{margin-top:0}.tips li{margin:8px 0;font-size:14px}.tips li span{display:block;color:#475569;font-size:13px}
 """
 
@@ -108,7 +110,7 @@ _JS_FORM = """
       applicant:{first_name:v('first_name'),last_name:v('last_name'),email:v('email'),phone:v('phone')||null,dob:v('dob'),
         address:{street:v('street'),city:v('city'),state:v('addr_state'),zip:v('zip')},
         credit_band:(f.elements['credit_band']?v('credit_band'):null)||null},
-      business:{legal_name:v('legal_name'),state:v('state'),industry:'construction',years_in_business:num('years'),
+      business:{legal_name:v('legal_name'),state:v('state'),industry:v('industry'),years_in_business:num('years'),
         annual_revenue:num('revenue'),annual_net_operating_income:num('noi'),annual_debt_payments:num('debt')},
       loan:{amount:num('amount'),type:v('loan_type')},
       signer_name:v('signer_name'),consent_accepted:f.elements['consent'].checked
@@ -145,6 +147,13 @@ def _band_field():
     return (f"<label>Your best estimate of your personal credit score<select name='credit_band' required>"
             f"<option value=''>Select a range</option>{opts}</select></label>"
             "<p class='muted'>We use the range you select. We do not pull your credit report.</p>")
+
+
+def _industry_field(selected=""):
+    opts = "".join(f"<option value='{k}'{' selected' if k == selected else ''}>{escape(label)}</option>"
+                   for k, label in INDUSTRIES)
+    return (f"<label>Industry<select name='industry' required><option value=''>Select your industry</option>{opts}"
+            "</select></label>")
 
 
 def _coach_block(selected):
@@ -189,6 +198,7 @@ def _form_html(sess, partner):
     opts = "".join(f"<option value='{t['key']}'{' selected' if selected == t['key'] else ''}>{escape(t['label'])}</option>"
                    for t in LOAN_TYPES)
     return f"""
+{"<div class='brand'>Capital Goose</div>" if is_direct(partner) else ""}
 <h2>See what you qualify for</h2>
 <p class='muted'>Takes about two minutes. Checking does not affect your credit score.</p>
 <form id='f'>
@@ -202,6 +212,7 @@ def _form_html(sess, partner):
 {_band_field()}
 <h3>Your business</h3>
 {_field('legal_name','Business legal name',g('legal_name'))}
+{_industry_field(g('industry') if g('industry') in INDUSTRY_KEYS else '')}
 <div class='row'><div>{_field('state','State of operation',g('state'),'text','maxlength=2')}</div><div>{_field('years','Years in business',g('years_in_business'),'number','min=0 step=0.5')}</div></div>
 <div class='row'><div>{_field('revenue','Annual revenue ($)',g('annual_revenue'),'number','min=0')}</div><div>{_field('noi','Annual net operating income ($)','', 'number')}</div></div>
 {_field('debt','Annual existing debt payments ($)','', 'number','min=0')}
@@ -214,7 +225,7 @@ def _form_html(sess, partner):
 {_field('signer_name','Type your full name as your signature')}
 <div class='err' id='err' role='alert'></div>
 <button id='go' type='submit'>Check what I qualify for</button>
-<p class='muted'>Provided on behalf of {escape(partner.name)} by Capital Goose.</p>
+<p class='muted'>{"Capital Goose matches your business with lenders. We may receive a referral fee if a loan is made." if is_direct(partner) else "Provided on behalf of " + escape(partner.name) + " by Capital Goose."}</p>
 </form>
 <script nonce='__NONCE__'>{_JS_FORM}</script>
 <script nonce='__NONCE__'>{_coach_js()}</script>
@@ -342,6 +353,11 @@ def _result_html(db, referral, partner):
         inner = ("<div class='no'><h2>We couldn't match you right now</h2><p>These are the main reasons:</p>"
                  f"<ul>{blockers}</ul></div>")
         nxt = "<p class='muted'>Your situation may change - you're welcome to check again later.</p>"
+    if is_direct(partner):
+        inner = "<div class='brand'>Capital Goose</div>" + inner
+        if pre["matched"] and referral.status == S.PREQUALIFIED:
+            nxt += (f"<p class='muted'>We emailed you a link to this page, so you can come back within "
+                    f"{DIRECT_RESUME_DAYS} days to finish uploading.</p>")
     return (f"{inner}{nxt}<div id='res' data-ref='{escape(referral.public_id)}' data-status='{escape(referral.status)}' "
             f"data-matched='{'true' if pre['matched'] else 'false'}'></div><script nonce='__NONCE__'>{_JS_RESULT}</script>")
 
@@ -384,7 +400,7 @@ def show(token: str, request: Request, db: Session = Depends(get_db)):
 
 
 @router.post("/{token}/submit", tags=["widget"])
-async def submit(token: str, request: Request, db: Session = Depends(get_db)):
+async def submit(token: str, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
     if not _limiter.allow(_client_ip(request)):
         return JSONResponse({"detail": "Too many requests. Please wait a minute."}, status_code=429)
     sess, partner = _load(db, token)
@@ -430,10 +446,38 @@ async def submit(token: str, request: Request, db: Session = Depends(get_db)):
         return JSONResponse({"detail": "We couldn't complete the check. Please try again."}, status_code=502)
 
     sess.referral_id = referral.id
-    # Leave time to gather and upload documents.
-    sess.expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+    # Leave time to gather and upload documents. Direct customers get a week and an email
+    # with a link back here; partners' applicants stay with the partner's own follow-up.
+    window = timedelta(days=DIRECT_RESUME_DAYS) if is_direct(partner) else timedelta(hours=24)
+    sess.expires_at = datetime.now(timezone.utc) + window
     db.commit()
+    if is_direct(partner):
+        background.add_task(_email_result, serialize_referral(db, referral), payload.applicant.email,
+                            payload.applicant.first_name, token)
     return {"ok": True}
+
+
+def _email_result(body, to, first_name, token):
+    """One email with the result and a private link back to this page. Best effort."""
+    import os
+    from app.services.email_service import send_email
+    base = os.environ.get("APP_BASE_URL", "https://capitalgoose-production.up.railway.app").rstrip("/")
+    link = f"{base}/widget/{token}"
+    pre = body["prequalification"]
+    hi = f"Hi {escape(first_name)},"
+    if pre["matched"]:
+        subject = "Your Capital Goose result: you may qualify"
+        html = (f"<p>{hi}</p><p>Based on what you told us, <strong>{escape(pre['lender'])}</strong> looks like a good fit "
+                f"for your business.</p><p>Your next step is to upload a few documents so we can send your file to them:</p>"
+                f"<p><a href='{escape(link)}'>Continue your application</a></p>"
+                f"<p>This private link works for {DIRECT_RESUME_DAYS} days. Please don't forward it.</p>"
+                "<p>This is not a loan approval or a commitment to lend.</p><p>Capital Goose</p>")
+    else:
+        subject = "Your Capital Goose result"
+        reasons = "".join(f"<li>{escape(b['message'])}</li>" for b in pre["blockers"])
+        html = (f"<p>{hi}</p><p>We couldn't match you with a lender right now. The main reasons:</p><ul>{reasons}</ul>"
+                "<p>Your situation may change, and you're welcome to check again at capitalgoose.io.</p><p>Capital Goose</p>")
+    send_email(to, subject, html, html=True)
 
 
 def _active_session(db, token, request):

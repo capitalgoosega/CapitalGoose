@@ -18,8 +18,17 @@ from app.services.cognito_payload import (
     parse_loan_application,
 )
 
-router = APIRouter()
 logger = logging.getLogger("capitalgoose.webhook")
+
+
+def _legacy_gate():
+    # The old Cognito -> Zapier -> email -> second Cognito form intake. Replaced by /apply.
+    # Set LEGACY_INTAKE_DISABLED=true once capitalgoose.io links to /apply and the Zap is off.
+    if os.environ.get("LEGACY_INTAKE_DISABLED", "").strip().lower() in ("true", "1", "yes"):
+        raise HTTPException(status_code=410, detail="This intake has been retired. Please use https://capitalgoose.io")
+
+
+router = APIRouter(dependencies=[Depends(_legacy_gate)])
 def _webhook_secret() -> str:
     # Read at request time: if CAPITAL_GOOSE_WEBHOOK_KEY is unset, the Zapier
     # endpoints refuse every call (fail closed) instead of crashing startup.
