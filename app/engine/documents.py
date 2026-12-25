@@ -10,8 +10,17 @@ import re
 DOC_TYPES = {
     "bank_statement": "Bank statement",
     "tax_return": "Tax return",
+    "business_tax_return": "Business tax return",
+    "personal_tax_return": "Personal tax return",
     "government_id": "Government ID",
     "personal_financial_statement": "Personal Financial Statement",
+    "profit_and_loss": "Profit and loss statement",
+    "balance_sheet": "Balance sheet",
+    "debt_schedule": "Business debt schedule",
+    "business_formation": "Business formation documents",
+    "ar_aging": "Accounts receivable aging",
+    "voided_check": "Voided business check",
+    "sba_form_1919": "SBA Form 1919",
     "other": "Other supporting document",
 }
 BASE_REQUIRED = ["bank_statement", "tax_return", "government_id"]
@@ -19,8 +28,19 @@ MAX_BYTES = 15 * 1024 * 1024
 MAX_FILES_PER_REFERRAL = 20
 
 
-def required_doc_types(pfs_required: bool):
-    return BASE_REQUIRED + (["personal_financial_statement"] if pfs_required else [])
+def required_doc_types(pfs_required: bool, lender_list_json: str = None):
+    """The lender's own list when it has one (set by an admin), else the standard list."""
+    import json
+    custom = []
+    if lender_list_json:
+        try:
+            custom = [t for t in json.loads(lender_list_json) if t in DOC_TYPES and t != "other"]
+        except (ValueError, TypeError):
+            custom = []
+    base = list(dict.fromkeys(custom)) if custom else list(BASE_REQUIRED)
+    if pfs_required and "personal_financial_statement" not in base:
+        base.append("personal_financial_statement")
+    return base
 
 
 def missing_doc_types(present, required):

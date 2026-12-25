@@ -18,7 +18,8 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.engine.consent import current_consent
-from app.engine.direct import DIRECT_RESUME_DAYS, INDUSTRIES, INDUSTRY_KEYS, is_direct
+from app.engine.direct import INDUSTRIES, INDUSTRY_KEYS, is_direct
+from app.engine import applicant_service as AS
 from app.engine.lender_links import hash_link_token
 from app.engine.ratelimit import SlidingWindowLimiter
 from app.engine.referral_service import EngineUnavailable, create_referral, serialize_referral
@@ -53,6 +54,10 @@ button[disabled]{opacity:.6}.err{color:#b91c1c;font-size:14px;margin-top:10px}.m
 .coach{background:#f0fdfa;border:1px solid #99f6e4;border-radius:10px;padding:10px 12px;margin-top:10px;font-size:13px}
 .coach p{margin:4px 0}.coach b{color:#0f766e}
 .tips{background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px 14px;margin-top:12px}
+.tl{padding-left:18px}.tl li{font-size:13px;margin:4px 0;color:#334155}
+.msg{border-left:3px solid #99f6e4;padding:4px 10px;margin:8px 0;font-size:14px}.msg.me{border-color:#0f766e}
+.msg small{display:block;color:#64748b}textarea{width:100%;box-sizing:border-box;font-size:16px;padding:9px;border:1px solid #cbd5e1;border-radius:8px;margin-top:6px}
+.req{background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;padding:10px 12px;margin-top:12px}
 .brand{font-weight:700;color:#0f766e;font-size:18px;margin-bottom:10px}
 .tips h3{margin-top:0}.tips li{margin:8px 0;font-size:14px}.tips li span{display:block;color:#475569;font-size:13px}
 """
@@ -334,6 +339,89 @@ def _accounting_html(db, referral):
             f"<p class='muted'>{escape(CF.DISCLAIMER)}</p>{swap}</div>")
 
 
+_JS_TRACK = """
+(function(){
+  var base=location.pathname.replace(/\\/$/,'');
+  function post(path,body,errId,btn){var err=document.getElementById(errId);err.textContent='';if(btn)btn.disabled=true;
+    fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+    .then(function(r){return r.json().then(function(j){return {s:r.status,j:j};});})
+    .then(function(x){ if(x.s===200){location.reload();} else {err.textContent=x.j.detail||'Something went wrong.';if(btn)btn.disabled=false;} })
+    .catch(function(){err.textContent='Network error. Please try again.';if(btn)btn.disabled=false;});}
+  var mb=document.getElementById('msend');
+  if(mb)mb.addEventListener('click',function(){var t=document.getElementById('mbody').value.trim();if(!t)return;post('/messages',{body:t},'merr',mb);});
+  var nb=document.getElementById('nsend');
+  if(nb)nb.addEventListener('click',function(){var c=document.getElementById('nconsent');
+    if(!c.checked){document.getElementById('nerr').textContent='Please check the box to agree first.';return;}
+    post('/next-lender',{lender:nb.dataset.lender,consent_accepted:true},'nerr',nb);});
+})();
+"""
+
+
+def _fmt_date(dt):
+    if not dt:
+        return ""
+    return dt.strftime("%b %d, %Y").replace(" 0", " ")
+
+
+def _timeline_html(db, referral):
+    from app.models.partner import StatusEvent
+    items = []
+    for ref in AS.chain(db, referral):
+        for e in db.query(StatusEvent).filter(StatusEvent.referral_id == ref.id).order_by(StatusEvent.id).all():
+            if e.status in (S.RECEIVED, S.NO_MATCH) or e.detail == "credit pull failed":
+                continue
+            title, _ = AS.label_for(e.status, ref.lender_name)
+            items.append(f"<li>{escape(_fmt_date(e.created_at))}: {escape(title)}</li>")
+    return f"<h3>History</h3><ul class='tl'>{''.join(items)}</ul>" if items else ""
+
+
+def _tracker_html(db, referral):
+    """The applicant's status page after their file has been sent."""
+    title, text = AS.label_for(referral.status, referral.lender_name)
+    good = referral.status in (S.APPROVED, S.CLOSING, S.FUNDED)
+    box = "ok" if good or referral.status in (S.SUBMITTED, S.LENDER_RECEIVED) else "no"
+    inner = (f"<div class='{box}'><h2>{escape(title)}</h2><p>{escape(text)}</p>"
+             + ("" if referral.status in S.TERMINAL else "<p class='muted'>We email you whenever this changes.</p>")
+             + "</div>")
+    parts = []
+
+    reqs = AS.open_requests(db, referral)
+    if reqs and AS.can_message(db, referral):
+        rows = "".join(
+            f"<div class='doc'><span>{escape(DOC_TYPES.get(m.request_doc_type, 'Document'))}</span>"
+            f"<input type='file' data-doc='{escape(m.request_doc_type)}' accept='application/pdf,image/png,image/jpeg'></div>"
+            for m in reqs)
+        parts.append(f"<div class='req'><h3>{escape(referral.lender_name or 'The lender')} asked for</h3>{rows}"
+                     "<div class='err' id='derr' role='alert'></div></div>"
+                     f"<script nonce='__NONCE__'>{_JS_DOCS}</script>")
+
+    if AS.can_rematch(db, referral):
+        nxt = AS.next_lenders(db, referral)[0]
+        parts.append(
+            f"<div class='tips'><h3>Try {escape(nxt.name)}</h3><p>Based on what you told us, {escape(nxt.name)} may also "
+            "be a fit. We can send them the file you already prepared.</p>"
+            f"<div class='consent'><p>{escape(AS.rematch_consent_text(nxt.name))}</p></div>"
+            "<div class='chk'><input type='checkbox' id='nconsent'><label for='nconsent'>I agree.</label></div>"
+            "<div class='err' id='nerr' role='alert'></div>"
+            f"<button id='nsend' type='button' data-lender='{escape(nxt.name)}'>Send my file to {escape(nxt.name)}</button></div>")
+
+    msgs = AS.messages(db, referral)
+    if msgs or AS.can_message(db, referral):
+        thread = "".join(
+            f"<div class='msg{' me' if m.author == 'applicant' else ''}'><small>"
+            f"{escape('You' if m.author == 'applicant' else (m.author_label if m.author == 'capital_goose' else (referral.lender_name or 'Lender')))}"
+            f" &middot; {escape(_fmt_date(m.created_at))}</small>{escape(m.body)}</div>" for m in msgs)
+        box_html = ("<textarea id='mbody' rows='3' maxlength='1000' placeholder='Write to the lender'></textarea>"
+                    "<div class='err' id='merr' role='alert'></div><button id='msend' type='button'>Send message</button>"
+                    ) if AS.can_message(db, referral) else ""
+        parts.append(f"<h3>Messages with {escape(referral.lender_name or 'the lender')}</h3>"
+                     f"{thread or '<p class=muted>No messages yet.</p>'}{box_html}")
+
+    parts.append(_timeline_html(db, referral))
+    parts.append(f"<script nonce='__NONCE__'>{_JS_TRACK}</script>")
+    return inner, "".join(parts)
+
+
 def _result_html(db, referral, partner):
     body = serialize_referral(db, referral)
     pre = body["prequalification"]
@@ -354,10 +442,12 @@ def _result_html(db, referral, partner):
                  f"<ul>{blockers}</ul></div>")
         nxt = "<p class='muted'>Your situation may change - you're welcome to check again later.</p>"
     if is_direct(partner):
+        if referral.status not in (S.RECEIVED, S.PREQUALIFIED, S.NO_MATCH):
+            inner, nxt = _tracker_html(db, referral)
+        elif pre["matched"] and referral.status == S.PREQUALIFIED:
+            nxt += ("<p class='muted'>We emailed you a private link to this page, so you can come back any time to "
+                    "finish uploading and follow your file.</p>" + _timeline_html(db, referral))
         inner = "<div class='brand'>Capital Goose</div>" + inner
-        if pre["matched"] and referral.status == S.PREQUALIFIED:
-            nxt += (f"<p class='muted'>We emailed you a link to this page, so you can come back within "
-                    f"{DIRECT_RESUME_DAYS} days to finish uploading.</p>")
     return (f"{inner}{nxt}<div id='res' data-ref='{escape(referral.public_id)}' data-status='{escape(referral.status)}' "
             f"data-matched='{'true' if pre['matched'] else 'false'}'></div><script nonce='__NONCE__'>{_JS_RESULT}</script>")
 
@@ -395,6 +485,7 @@ def show(token: str, request: Request, db: Session = Depends(get_db)):
         return _invalid(request)
     if sess.referral_id:
         referral = db.query(Referral).filter(Referral.id == sess.referral_id).first()
+        referral = AS.latest(db, referral)   # after a next-lender send, show the newest file
         return _html(request, _result_html(db, referral, partner), sess)
     return _html(request, _form_html(sess, partner), sess)
 
@@ -448,7 +539,7 @@ async def submit(token: str, request: Request, background: BackgroundTasks, db: 
     sess.referral_id = referral.id
     # Leave time to gather and upload documents. Direct customers get a week and an email
     # with a link back here; partners' applicants stay with the partner's own follow-up.
-    window = timedelta(days=DIRECT_RESUME_DAYS) if is_direct(partner) else timedelta(hours=24)
+    window = timedelta(days=AS.STATUS_LINK_DAYS) if is_direct(partner) else timedelta(hours=24)
     sess.expires_at = datetime.now(timezone.utc) + window
     db.commit()
     if is_direct(partner):
@@ -470,7 +561,8 @@ def _email_result(body, to, first_name, token):
         html = (f"<p>{hi}</p><p>Based on what you told us, <strong>{escape(pre['lender'])}</strong> looks like a good fit "
                 f"for your business.</p><p>Your next step is to upload a few documents so we can send your file to them:</p>"
                 f"<p><a href='{escape(link)}'>Continue your application</a></p>"
-                f"<p>This private link works for {DIRECT_RESUME_DAYS} days. Please don't forward it.</p>"
+                "<p>Keep this email: the same link shows your file's status as the lender works on it. "
+                "It's private to you, so please don't forward it.</p>"
                 "<p>This is not a loan approval or a commitment to lend.</p><p>Capital Goose</p>")
     else:
         subject = "Your Capital Goose result"
@@ -488,7 +580,7 @@ def _active_session(db, token, request):
     if not sess or not sess.referral_id:
         return None, None, None, JSONResponse({"detail": "This link has expired."}, status_code=404)
     referral = db.query(Referral).filter(Referral.id == sess.referral_id).first()
-    return sess, partner, referral, None
+    return sess, partner, AS.latest(db, referral), None
 
 
 @router.put("/{token}/documents/{doc_type}", status_code=201, tags=["widget"])
@@ -498,7 +590,8 @@ async def upload(token: str, doc_type: str, filename: str, request: Request, db:
         return err
     if doc_type not in DOC_TYPES:
         return JSONResponse({"detail": "Unknown document type"}, status_code=422)
-    if referral.status != S.PREQUALIFIED:
+    requested = referral.status != S.PREQUALIFIED and AS.can_upload_requested(db, referral, doc_type)
+    if referral.status != S.PREQUALIFIED and not requested:
         return JSONResponse({"detail": "Documents can no longer be added"}, status_code=409)
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > 15 * 1024 * 1024:
@@ -509,6 +602,49 @@ async def upload(token: str, doc_type: str, filename: str, request: Request, db:
         return JSONResponse({"detail": msg}, status_code=status)
     try:
         store_document(db, referral, doc_type, filename, data, content_type)
+    except HandoffError as e:
+        return JSONResponse({"detail": str(e)}, status_code=409)
+    if requested:
+        AS.after_requested_upload(db, referral, doc_type)
+    return {"ok": True}
+
+
+@router.post("/{token}/messages", tags=["widget"])
+async def message(token: str, request: Request, db: Session = Depends(get_db)):
+    sess, partner, referral, err = _active_session(db, token, request)
+    if err:
+        return err
+    try:
+        body = json.loads((await request.body()) or b"{}")
+        text = str(body.get("body") or "") if isinstance(body, dict) else ""
+        app_row = db.query(Application).filter(Application.id == referral.application_id).first()
+        AS.applicant_message(db, referral, text, (app_row.name or "").split(" ")[0] if app_row else None)
+    except ValueError as e:
+        return JSONResponse({"detail": str(e) or "Invalid request"}, status_code=422)
+    except PermissionError as e:
+        return JSONResponse({"detail": str(e)}, status_code=409)
+    return {"ok": True}
+
+
+@router.post("/{token}/next-lender", tags=["widget"])
+async def next_lender(token: str, request: Request, db: Session = Depends(get_db)):
+    sess, partner, referral, err = _active_session(db, token, request)
+    if err:
+        return err
+    try:
+        body = json.loads((await request.body()) or b"{}")
+        if not isinstance(body, dict):
+            raise ValueError
+    except ValueError:
+        return JSONResponse({"detail": "Invalid request"}, status_code=422)
+    if body.get("consent_accepted") is not True:
+        return JSONResponse({"detail": "Please check the box to agree first."}, status_code=422)
+    try:
+        AS.rematch(db, referral, str(body.get("lender") or ""), signer_ip=_client_ip(request))
+    except ValueError as e:
+        return JSONResponse({"detail": str(e)}, status_code=422)
+    except PermissionError as e:
+        return JSONResponse({"detail": str(e)}, status_code=409)
     except HandoffError as e:
         return JSONResponse({"detail": str(e)}, status_code=409)
     return {"ok": True}

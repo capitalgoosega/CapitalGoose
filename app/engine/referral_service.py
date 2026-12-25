@@ -65,6 +65,9 @@ def record_status(db, referral, new_status, detail=None, source="engine", force=
 
     partner = db.query(Partner).filter(Partner.id == referral.partner_id).first()
     enqueue_event(db, partner, referral, f"referral.{new_status}")
+    # Direct customers hear about every lender update right away (partners get the webhook above).
+    from app.engine.applicant_service import on_status_change
+    on_status_change(db, referral, new_status, source)
     return referral
 
 

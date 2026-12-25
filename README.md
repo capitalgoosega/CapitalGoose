@@ -87,6 +87,26 @@ Capital Goose's own website sends visitors to `/apply`. There is no Cognito form
 Direct customers appear in every report and export as partner "Capital Goose Direct". `/apply` is paused
 (503) until the consent wording is approved.
 
+### After the file is sent (direct customers)
+
+- **Live status.** The applicant's private link is their status page for as long as the file is open
+  (renewed each time we email them). Every lender update (received, approved, closing, funded, declined) emails
+  them right away and shows on the page with a history.
+- **Requests and messages stay on Capital Goose.** On the lender's status page (no login) and the bank
+  dashboard, the lender can message the applicant or request a specific document. The applicant is emailed,
+  answers or uploads on their status page, and the lender is emailed back. Uploads land in the same file, so the
+  lender sees them in the secure portal with the access code they already have. Lenders' emails never contain
+  applicant details.
+- **Next lender after a decline.** If the lender declines and another lender fit the applicant's original check,
+  the status page offers to send the same file there. That takes one click plus a new consent that names that lender
+  (consent version `<original>+next-lender-v1`). It creates a new referral linked to the first (`parent_referral_id`),
+  so each lender's outcome stays separate in reports. Documents are carried over, and the file goes out at once if
+  that lender's document list is already complete. Up to 3 lenders per applicant.
+- **Per-lender document lists.** `PATCH /admin/lenders/{id}` with
+  `{"required_doc_types": ["bank_statement", "business_tax_return", "debt_schedule", ...]}` sets what that lender
+  needs before a file is sent. `[]` goes back to the standard list (bank statement, tax return, government ID,
+  plus a Personal Financial Statement where required). Allowed types: see `DOC_TYPES` in `app/engine/documents.py`.
+
 The old intake (Cognito form -> Zapier -> "pre-qualified" email -> second Cognito form) is still reachable at
 `/webhooks/*`. Once the website links to `/apply` and the Zap is off, set `LEGACY_INTAKE_DISABLED=true` to
 retire it (those endpoints then answer 410).

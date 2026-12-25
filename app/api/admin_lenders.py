@@ -1,3 +1,4 @@
+import json
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -67,6 +68,8 @@ class LenderUpdate(BaseModel):
     rm_name: Optional[str] = None
     rm_email: Optional[EmailStr] = None
     rm_phone: Optional[str] = None
+    # Document types this lender wants up front, e.g. ["bank_statement", "business_tax_return"]. [] = standard list.
+    required_doc_types: Optional[list] = None
 
     _v_states = field_validator("allowed_states")(lambda cls, v: _check_states(v))
     _v_status = field_validator("geography_status")(lambda cls, v: _check_status(v))
@@ -94,6 +97,7 @@ def lender_to_dict(b: BankProfile):
         "rm_name": b.rm_name,
         "rm_email": b.rm_email,
         "rm_phone": b.rm_phone,
+        "required_doc_types": json.loads(b.required_doc_types) if getattr(b, "required_doc_types", None) else [],
     }
 
 
@@ -134,6 +138,15 @@ def update_lender(lender_id: int, payload: LenderUpdate, db: Session = Depends(g
     hi = changes.get("max_loan_amount", lender.max_loan_amount)
     if lo is not None and hi is not None and lo > hi:
         raise HTTPException(status_code=422, detail="min_loan_amount can't be greater than max_loan_amount")
+
+    if "required_doc_types" in changes:
+        import json
+        from app.engine.documents import DOC_TYPES
+        wanted = changes["required_doc_types"] or []
+        bad = [t for t in wanted if t not in DOC_TYPES or t == "other"]
+        if bad:
+            raise HTTPException(status_code=422, detail=f"Unknown document types: {bad}. Allowed: {sorted(set(DOC_TYPES) - {'other'})}")
+        changes["required_doc_types"] = json.dumps(list(dict.fromkeys(wanted))) if wanted else None
 
     for field, value in changes.items():
         setattr(lender, field, value)
