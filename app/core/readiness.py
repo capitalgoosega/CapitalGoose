@@ -39,6 +39,9 @@ def readiness_problems(db=None):
         problems.append("SENDER_EMAIL is not set.")
     if _on("DISABLE_FOLLOWUPS"):
         problems.append("DISABLE_FOLLOWUPS is on, so lender reminders and borrower check-ins won't send.")
+    if not _on("LEGACY_INTAKE_DISABLED"):
+        problems.append("The old Cognito/Zapier intake is still on. Once capitalgoose.io links to /apply and the Zap is "
+                        "off, set LEGACY_INTAKE_DISABLED=true.")
     if not os.environ.get("REDIS_URL"):
         problems.append("REDIS_URL is not set. Fine with one replica; set it before running more than one.")
     if db is not None:

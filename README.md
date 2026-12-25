@@ -72,6 +72,25 @@ Keep it off in production unless you are showing it.
 | `scripts/` | Smoke test and webhook test helpers |
 | `tests/` | Pure and integration tests |
 
+## Direct customers (capitalgoose.io)
+
+Capital Goose's own website sends visitors to `/apply`. There is no Cognito form, no Zapier and no second form:
+
+1. `/apply` starts a session for the built-in partner **Capital Goose Direct** (created automatically, `live`)
+   and opens the hosted form, branded Capital Goose. Anything the visitor already typed on the website can be
+   passed along: `/apply?name=Jane%20Doe&email=jane@example.com&business_type=Restaurant&amount=150000`.
+2. The answer appears on screen right away (matched lender and why, or the reasons we couldn't match).
+3. On the same page they upload documents and press **Send my file**, which hands the file to the lender.
+4. They also get one email with the result and a private link back to the page, valid for 7 days, so they can
+   gather documents and finish later.
+
+Direct customers appear in every report and export as partner "Capital Goose Direct". `/apply` is paused
+(503) until the consent wording is approved.
+
+The old intake (Cognito form -> Zapier -> "pre-qualified" email -> second Cognito form) is still reachable at
+`/webhooks/*`. Once the website links to `/apply` and the Zap is off, set `LEGACY_INTAKE_DISABLED=true` to
+retire it (those endpoints then answer 410).
+
 ## Before taking live customers
 
 Call `GET /admin/readiness` (with `X-Admin-Key`) on production. It lists every setting that still needs fixing;

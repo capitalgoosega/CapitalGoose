@@ -12,7 +12,7 @@ PREFILL_FIELDS = {
     "first_name", "last_name", "email",
     "legal_name", "state",
     "years_in_business", "annual_revenue",
-    "loan_amount", "loan_type",
+    "loan_amount", "loan_type", "industry",
 }
 
 
