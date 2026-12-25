@@ -592,3 +592,23 @@ def test_seeded_lenders_have_document_lists():
     by_name = {l["name"]: l for l in lenders}
     assert by_name["United Midwest"]["required_doc_types"] == LENDER_DOC_LISTS["United Midwest"]
     assert "sba_form_1919" in by_name["HTB"]["required_doc_types"]
+
+
+def test_document_list_explains_each_document(monkeypatch):
+    sent = _capture(monkeypatch)
+    _go_live(monkeypatch)
+    url = client.post("/apply/start", headers={"Accept": "application/json"}).json()["url"]
+    body = _widget_body()
+    body["applicant"]["credit_band"] = "720_plus"
+    body["business"].update({"annual_revenue": 3_000_000, "annual_net_operating_income": 900_000,
+                             "annual_debt_payments": 50_000, "years_in_business": 8})
+    body["loan"]["amount"] = 150_000
+    client.post(f"{url}/submit", json=body)
+    page = client.get(url).text
+    if "may qualify" not in page:
+        pytest.skip("no lender matched this profile")
+    from app.engine.documents import DOC_HINTS
+    for doc in set(re.findall(r"data-doc='([a-z0-9_]+)'", page)):
+        assert DOC_HINTS[doc].split(":")[0][:30] in page.replace("&#x27;", "'")
+    if "data-doc='sba_form_1919'" in page:
+        assert "sba.gov/document/sba-form-1919" in page

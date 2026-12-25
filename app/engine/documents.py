@@ -24,6 +24,29 @@ DOC_TYPES = {
     "other": "Other supporting document",
 }
 BASE_REQUIRED = ["bank_statement", "tax_return", "government_id"]
+
+# One short line under each document on the applicant's page. Each document is ONE file, so
+# multi-year or multi-month items should be combined into a single PDF.
+DOC_HINTS = {
+    "bank_statement": "Your last 3 months of business bank statements, combined into one PDF.",
+    "tax_return": "Your most recent business tax return (all pages).",
+    "business_tax_return": "Your last 3 years of business tax returns, all pages, combined into one PDF.",
+    "personal_tax_return": "Your last 3 years of personal tax returns, combined into one PDF.",
+    "government_id": "A driver's license or passport (a clear photo or scan of the front).",
+    "personal_financial_statement": "SBA Form 413: a summary of what you own and owe. Fill in the official form and upload it.",
+    "profit_and_loss": "This year's profit and loss so far (your accounting software can export it).",
+    "balance_sheet": "A current balance sheet (your accounting software can export it).",
+    "debt_schedule": "A list of your current business debts: lender, balance, monthly payment and rate.",
+    "business_formation": "Your articles of organization or incorporation, and your operating agreement or bylaws.",
+    "ar_aging": "A current accounts receivable aging report.",
+    "voided_check": "A voided check from your business account.",
+    "sba_form_1919": "SBA Form 1919: the SBA's borrower information form. Fill in the official form and upload it.",
+}
+# Official blank forms, linked next to the hint.
+DOC_FORM_LINKS = {
+    "personal_financial_statement": "https://www.sba.gov/document/sba-form-413-personal-financial-statement",
+    "sba_form_1919": "https://www.sba.gov/document/sba-form-1919-borrower-information-form",
+}
 MAX_BYTES = 15 * 1024 * 1024
 MAX_FILES_PER_REFERRAL = 20
 
