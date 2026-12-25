@@ -169,8 +169,13 @@ def test_full_handoff_and_lender_link_flow(sandbox_key, monkeypatch):
     monkeypatch.setenv("TEST_RECIPIENT_EMAIL", "inbox@example.com")   # sandbox referrals go here, never to a lender
     h = {"X-API-Key": sandbox_key}
     ref = _prequalified(sandbox_key)
-    for t in ("bank_statement", "tax_return", "government_id", "personal_financial_statement"):
-        assert client.put(f"/v1/referrals/{ref}/documents/{t}?filename={t}.pdf", content=PDF, headers=h).status_code == 201
+    # Upload whatever this lender's document list asks for.
+    missing = ["bank_statement"]
+    while missing:
+        t = missing[0]
+        up = client.put(f"/v1/referrals/{ref}/documents/{t}?filename={t}.pdf", content=PDF, headers=h)
+        assert up.status_code == 201
+        missing = up.json()["missing"]
 
     r = client.post(f"/v1/referrals/{ref}/submit", headers=h)
     assert r.status_code == 200 and r.json()["status"] == "submitted"
@@ -471,7 +476,7 @@ def _direct_submitted(monkeypatch, sent):
     page = client.get(url).text
     if "may qualify" not in page:
         pytest.skip("no lender matched this profile")
-    for doc in sorted(set(re.findall(r"data-doc='([a-z_]+)'", page))):
+    for doc in sorted(set(re.findall(r"data-doc='([a-z0-9_]+)'", page))):
         assert client.put(f"{url}/documents/{doc}?filename={doc}.pdf", content=PDF).status_code == 201
     assert client.post(f"{url}/send").status_code == 200, client.get(url).text[-500:]
     status_url = sent["handoff"][-1][3]
@@ -578,3 +583,12 @@ def test_per_lender_document_list():
         ["bank_statement", "debt_schedule", "personal_financial_statement"]
     assert client.patch(f"/admin/lenders/{lender['id']}", json={"required_doc_types": []}, headers=ADMIN).json()[
         "required_doc_types"] == []
+
+
+def test_seeded_lenders_have_document_lists():
+    from app.engine.lender_documents import LENDER_DOC_LISTS
+    lenders = client.get("/admin/lenders", headers=ADMIN).json()
+    lenders = lenders if isinstance(lenders, list) else lenders["lenders"]
+    by_name = {l["name"]: l for l in lenders}
+    assert by_name["United Midwest"]["required_doc_types"] == LENDER_DOC_LISTS["United Midwest"]
+    assert "sba_form_1919" in by_name["HTB"]["required_doc_types"]
