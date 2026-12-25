@@ -28,7 +28,7 @@ from app.engine.credit_bands import BAND_LABELS
 from app.engine import cashflow as CF
 from app.engine.loan_types import LOAN_TYPES, PURPOSES, get_type
 from app.engine.credit_provider import ProviderNotConfigured, uses_self_reported
-from app.engine.documents import DOC_TYPES, check_upload
+from app.engine.documents import DOC_FORM_LINKS, DOC_HINTS, DOC_TYPES, check_upload
 from app.engine.handoff_service import HandoffError, document_summary, handoff, store_document
 from app.models.application import Application
 from app.models.partner import Partner, Referral, ReferralCashflow, WidgetSession
@@ -49,7 +49,7 @@ button{margin-top:16px;width:100%;font-size:16px;padding:12px;border:0;border-ra
 button[disabled]{opacity:.6}.err{color:#b91c1c;font-size:14px;margin-top:10px}.muted{color:#475569;font-size:13px}
 .ok{background:#ecfdf5;border:1px solid #6ee7b7;border-radius:10px;padding:14px;margin-top:12px}
 .doc{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid #e2e8f0;padding:8px 0;font-size:14px}
-.doc input{width:auto;font-size:13px}.done{color:#047857}
+.doc input{width:auto;font-size:13px}.doc{flex-wrap:wrap}.doc span{flex:1 1 220px}.hint{display:block;color:#64748b;font-size:12px;margin-top:2px}.hint a{color:#0f766e}.done{color:#047857}
 .no{background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:14px;margin-top:12px}
 .coach{background:#f0fdfa;border:1px solid #99f6e4;border-radius:10px;padding:10px 12px;margin-top:10px;font-size:13px}
 .coach p{margin:4px 0}.coach b{color:#0f766e}
@@ -220,6 +220,7 @@ def _form_html(sess, partner):
 {_industry_field(g('industry') if g('industry') in INDUSTRY_KEYS else '')}
 <div class='row'><div>{_field('state','State of operation',g('state'),'text','maxlength=2')}</div><div>{_field('years','Years in business',g('years_in_business'),'number','min=0 step=0.5')}</div></div>
 <div class='row'><div>{_field('revenue','Annual revenue ($)',g('annual_revenue'),'number','min=0')}</div><div>{_field('noi','Annual net operating income ($)','', 'number')}</div></div>
+<p class='muted'>Net operating income is your yearly profit before loan payments and taxes. Debt payments are what you pay each year on existing business loans.</p>
 {_field('debt','Annual existing debt payments ($)','', 'number','min=0')}
 <h3>What you need</h3>
 <div class='row'><div>{_field('amount','Amount requested ($)',g('loan_amount'),'number','min=1')}</div>
@@ -265,6 +266,15 @@ _JS_DOCS = """
 """
 
 
+def _hint(doc_type):
+    hint = DOC_HINTS.get(doc_type)
+    if not hint:
+        return ""
+    link = DOC_FORM_LINKS.get(doc_type)
+    form = (f" <a href='{escape(link)}' target='_blank' rel='noopener noreferrer'>Get the form</a>" if link else "")
+    return f"<small class='hint'>{escape(hint)}{form}</small>"
+
+
 def _next_steps_html(db, referral, partner, lender):
     if referral.status != S.PREQUALIFIED:
         if referral.status in S.FORWARD_PATH and S.FORWARD_PATH.index(referral.status) >= S.FORWARD_PATH.index(S.SUBMITTED):
@@ -274,7 +284,7 @@ def _next_steps_html(db, referral, partner, lender):
     summary = document_summary(db, referral)
     have = {d["doc_type"] for d in summary["documents"]}
     rows = "".join(
-        f"<div class='doc'><span>{escape(DOC_TYPES[t])}</span>"
+        f"<div class='doc'><span>{escape(DOC_TYPES[t])}{_hint(t)}</span>"
         + ("<span class='done'>Uploaded</span>" if t in have else f"<input type='file' data-doc='{t}' accept='application/pdf,image/png,image/jpeg'>")
         + "</div>"
         for t in summary["required"]
@@ -388,7 +398,7 @@ def _tracker_html(db, referral):
     reqs = AS.open_requests(db, referral)
     if reqs and AS.can_message(db, referral):
         rows = "".join(
-            f"<div class='doc'><span>{escape(DOC_TYPES.get(m.request_doc_type, 'Document'))}</span>"
+            f"<div class='doc'><span>{escape(DOC_TYPES.get(m.request_doc_type, 'Document'))}{_hint(m.request_doc_type)}</span>"
             f"<input type='file' data-doc='{escape(m.request_doc_type)}' accept='application/pdf,image/png,image/jpeg'></div>"
             for m in reqs)
         parts.append(f"<div class='req'><h3>{escape(referral.lender_name or 'The lender')} asked for</h3>{rows}"
