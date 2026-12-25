@@ -133,6 +133,15 @@ SEED_LENDERS = [
 ]
 
 
+# Each lender's document list (see app/engine/lender_documents.py). Like everything in the seed,
+# it only fills a blank value, so a list changed through /admin/lenders is never overwritten.
+import json as _json
+from app.engine.lender_documents import LENDER_DOC_LISTS
+for _seed in SEED_LENDERS:
+    if _seed["name"] in LENDER_DOC_LISTS:
+        _seed["required_doc_types"] = _json.dumps(LENDER_DOC_LISTS[_seed["name"]])
+
+
 def seed_lenders():
     db = SessionLocal()
     try:
