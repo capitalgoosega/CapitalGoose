@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, Float
+from sqlalchemy import Column, Integer, String, Boolean, Float, Text
 from app.db.session import Base
 
 STATE_NAMES = {
@@ -96,6 +96,9 @@ class BankProfile(Base):
     rm_name = Column(String, nullable=True)
     rm_email = Column(String, nullable=True)
     rm_phone = Column(String, nullable=True)
+    # JSON list of document types this lender wants up front (see app/engine/documents.py DOC_TYPES).
+    # Empty means the standard list.
+    required_doc_types = Column(Text, nullable=True)
 
     def accepts_state(self, applicant_state) -> bool:
         states = (self.allowed_states or "").strip().upper()

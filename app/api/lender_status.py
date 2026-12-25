@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.engine import statuses as S
+from app.engine import applicant_service as AS
+from app.engine.documents import DOC_TYPES
 from app.engine.lender_links import REASON_CODES, allowed_actions, hash_link_token
 from app.engine.referral_service import InvalidTransition, record_status
 from app.models.bank_profile import BankProfile
@@ -34,7 +36,8 @@ _STYLE = (
     "button{font-size:16px;padding:10px 16px;margin:4px 4px 4px 0;border:1px solid #0f766e;"
     "background:#0f766e;color:#fff;border-radius:8px;cursor:pointer}"
     "button.alt{background:#fff;color:#0f766e}select{font-size:16px;padding:8px;margin:8px 0}"
-    ".muted{color:#475569}"
+    ".muted{color:#475569}textarea{width:100%;box-sizing:border-box;font-size:16px;padding:8px}"
+    ".msg{border-left:3px solid #99f6e4;padding:4px 10px;margin:8px 0}.msg.me{border-color:#0f766e}.msg small{display:block;color:#64748b}"
 )
 
 
@@ -88,8 +91,50 @@ def show(token: str, db: Session = Depends(get_db)):
         f"Current status: <strong>{escape(referral.status.replace('_', ' '))}</strong>"
         f"{' &middot; ' + escape(bank.name) if bank else ''}</p>"
         f"<p>Update this file:</p>{_form(token, referral)}"
+        f"{_applicant_html(db, token, referral)}"
     )
     return _page("Capital Goose - file status", body)
+
+
+def _applicant_html(db, token, referral):
+    """The conversation with the applicant (direct customers), and a form to ask them for something."""
+    msgs = AS.messages(db, referral)
+    if not msgs and not AS.can_message(db, referral):
+        return ""
+    who = {"lender": "You", "applicant": "Applicant"}
+    thread = "".join(
+        f"<div class='msg{' me' if m.author == 'lender' else ''}'><small>{escape(who.get(m.author, 'Capital Goose'))}"
+        f" &middot; {escape(m.created_at.strftime('%b %d, %Y') if m.created_at else '')}"
+        f"{' &middot; requested: ' + escape(DOC_TYPES.get(m.request_doc_type, '')) + (' (uploaded)' if m.resolved_at else '') if m.request_doc_type else ''}"
+        f"</small>{escape(m.body)}</div>" for m in msgs)
+    form = ""
+    if AS.can_message(db, referral):
+        opts = "".join(f"<option value='{k}'>Request: {escape(v)}</option>" for k, v in DOC_TYPES.items() if k != "other")
+        form = (f"<form method='post' action='/lender-status/{escape(token)}/applicant'>"
+                f"<select name='doc_type'><option value=''>No document, just a message</option>{opts}</select>"
+                "<textarea name='body' rows='3' maxlength='1000' placeholder='Message to the applicant'></textarea>"
+                "<button type='submit'>Send to applicant</button></form>"
+                "<p class='muted'>The applicant is emailed and answers through Capital Goose. Uploaded documents appear "
+                "in the secure portal with your existing access code.</p>")
+    return f"<h3>Applicant</h3>{thread or '<p class=muted>No messages yet.</p>'}{form}"
+
+
+@router.post("/{token}/applicant", response_class=HTMLResponse, tags=["lender-status"])
+async def ask_applicant(token: str, request: Request, db: Session = Depends(get_db)):
+    link, referral = _load(db, token)
+    if not link:
+        return _invalid()
+    form = parse_qs((await request.body()).decode("utf-8", "ignore"), keep_blank_values=True)
+    body = (form.get("body") or [""])[0]
+    doc_type = (form.get("doc_type") or [""])[0] or None
+    bank = db.query(BankProfile).filter(BankProfile.id == link.bank_profile_id).first()
+    try:
+        AS.lender_message(db, referral, body, bank.name if bank else "Lender", doc_type)
+    except (ValueError, PermissionError) as e:
+        return _page("Not sent", f"<p>{escape(str(e))}</p><p><a href='/lender-status/{escape(token)}'>Back</a></p>", 422)
+    log_event(db, f"[lender-link] lender messaged the applicant on {referral.public_id}")
+    return _page("Sent", "<p>Your message was sent to the applicant. You'll get an email when they answer.</p>"
+                         f"<p><a href='/lender-status/{escape(token)}'>Back to the file</a></p>")
 
 
 @router.post("/{token}", response_class=HTMLResponse, tags=["lender-status"])

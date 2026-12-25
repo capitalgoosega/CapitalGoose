@@ -9,10 +9,6 @@ from app.models.partner import Partner
 
 DIRECT_PARTNER_NAME = "Capital Goose Direct"
 
-# How long a direct customer has to come back and upload documents after
-# their result. Partners' sessions keep the shorter window in widget.py.
-DIRECT_RESUME_DAYS = 7
-
 # Industries offered on the form (stored as data; not used to match lenders).
 INDUSTRIES = [
     ("construction", "Construction and trades"),

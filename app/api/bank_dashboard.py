@@ -18,6 +18,8 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.engine import statuses as S
+from app.engine import applicant_service as AS
+from app.engine.documents import DOC_TYPES
 from app.engine.bank_summary import days_between, needs_response, summarize_files
 from app.engine.lender_links import REASON_CODES, allowed_actions
 from app.engine.ratelimit import SlidingWindowLimiter
@@ -145,6 +147,15 @@ def file_detail(public_id: str, ctx=Depends(_auth), db: Session = Depends(get_db
                    "label": n.author_label, "body": n.body, "at": _iso(n.created_at)} for n in notes],
         "actions": [{"status": s, "label": label} for s, label in allowed_actions(ref.status)],
         "reasons": REASON_CODES,
+        # Conversation with the applicant, through Capital Goose (direct customers only).
+        "applicant": {
+            "can_message": AS.can_message(db, ref),
+            "messages": [{"author": {"lender": "You", "applicant": "Applicant"}.get(m.author, "Capital Goose"),
+                          "body": m.body, "at": _iso(m.created_at),
+                          "requested": DOC_TYPES.get(m.request_doc_type) if m.request_doc_type else None,
+                          "resolved": bool(m.resolved_at)} for m in AS.messages(db, ref)],
+            "doc_types": {k: v for k, v in DOC_TYPES.items()},
+        },
     }
 
 
@@ -155,6 +166,11 @@ class StatusIn(BaseModel):
 
 class NoteIn(BaseModel):
     body: str = Field(min_length=1, max_length=1000)
+
+
+class ApplicantRequestIn(BaseModel):
+    body: str = Field(default="", max_length=1000)
+    doc_type: Optional[str] = None
 
 
 @router.post("/api/files/{public_id}/status", tags=["bank-dashboard"])
@@ -192,6 +208,23 @@ def add_note(public_id: str, payload: NoteIn, ctx=Depends(_auth), db: Session = 
         raise HTTPException(status_code=422, detail="Please write a note.")
     db.add(BankNote(referral_id=ref.id, bank_profile_id=bank.id, author="bank", author_label=user.email, body=body))
     db.commit()
+    return {"ok": True}
+
+
+@router.post("/api/files/{public_id}/applicant", tags=["bank-dashboard"])
+def ask_applicant(public_id: str, payload: ApplicantRequestIn, ctx=Depends(_auth), db: Session = Depends(get_db)):
+    """Ask the applicant for a document or information. They're emailed and answer on their status page."""
+    user, bank = ctx
+    if not _write_limiter.allow(f"u{user.id}"):
+        raise HTTPException(status_code=429, detail="Slow down a moment.")
+    ref = _own_referral(db, bank, public_id)
+    try:
+        AS.lender_message(db, ref, payload.body, f"{bank.name} ({user.email})", payload.doc_type or None)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    log_event(db, f"[bank-dashboard] {bank.name} messaged the applicant on {ref.public_id}")
     return {"ok": True}
 
 
@@ -272,7 +305,22 @@ _JS = """
           .then(function(){openFile(ref);loadFiles();loadSummary();}).catch(function(x){err.textContent=x.message;});});bar.appendChild(b);});
       p.appendChild(el('p',{class:'muted',text:'Update this file:'}));p.appendChild(reason);p.appendChild(bar);}
     p.appendChild(err);
-    p.appendChild(el('h4',{text:'Messages'}));
+    var ap=d.applicant||{};
+    if(ap.can_message||(ap.messages&&ap.messages.length)){
+      p.appendChild(el('h4',{text:'Applicant'}));
+      p.appendChild(el('p',{class:'muted',text:'Ask the applicant for a document or information. They are emailed and answer here.'}));
+      (ap.messages||[]).forEach(function(m){p.appendChild(el('div',{class:'note'+(m.author==='You'?' me':'')},[el('b',{text:m.author+': '}),
+        document.createTextNode(m.body+(m.requested?(' [requested: '+m.requested+(m.resolved?', uploaded':'')+']'):''))]));});
+      if(ap.can_message){var dt=el('select',{},[el('option',{value:'',text:'No document, just a message'})]);
+        Object.keys(ap.doc_types).forEach(function(k){if(k!=='other')dt.appendChild(el('option',{value:k,text:'Request: '+ap.doc_types[k]}));});
+        var ab=el('textarea',{rows:'3',maxlength:'1000',placeholder:'Message to the applicant'});
+        var asend=el('button',{class:'p',type:'button',text:'Send to applicant'});var aerr=el('div',{class:'err'});
+        asend.addEventListener('click',function(){aerr.textContent='';if(!ab.value.trim()&&!dt.value)return;
+          api('/bank/api/files/'+encodeURIComponent(ref)+'/applicant',{method:'POST',body:JSON.stringify({body:ab.value,doc_type:dt.value||null})})
+          .then(function(){openFile(ref);}).catch(function(x){aerr.textContent=x.message;});});
+        p.appendChild(dt);p.appendChild(ab);p.appendChild(asend);p.appendChild(aerr);}
+    }
+    p.appendChild(el('h4',{text:'Messages with Capital Goose'}));
     if(!d.notes.length)p.appendChild(el('p',{class:'muted',text:'No messages yet.'}));
     d.notes.forEach(function(n){p.appendChild(el('div',{class:'note'+(n.author==='You'?' me':'')},[el('b',{text:n.author+': '}),document.createTextNode(n.body)]));});
     var ta=el('textarea',{rows:'3',maxlength:'1000',placeholder:'Message the Capital Goose team about this file'});

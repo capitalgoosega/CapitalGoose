@@ -53,7 +53,8 @@ def store_document(db, referral, doc_type, filename, data, content_type):
 
 def document_summary(db, referral):
     lender = db.query(BankProfile).filter(BankProfile.name == referral.lender_name).first() if referral.lender_name else None
-    required = required_doc_types(bool(lender.pfs_required) if lender else True)
+    required = required_doc_types(bool(lender.pfs_required) if lender else True,
+                                  getattr(lender, 'required_doc_types', None) if lender else None)
     blobs = (
         db.query(DocumentBlob)
         .filter(DocumentBlob.application_id == referral.application_id)

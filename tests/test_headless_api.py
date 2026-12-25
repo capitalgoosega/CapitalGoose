@@ -421,7 +421,7 @@ def test_direct_customer_full_flow(monkeypatch):
 
     result = client.get(url)
     if "may qualify" in result.text:
-        assert "We emailed you a link" in result.text
+        assert "We emailed you a private link" in result.text
 
 
 def test_partner_widget_keeps_partner_wording(sandbox_key):
@@ -446,3 +446,135 @@ def test_prefill_mapping_is_safe():
                                "ssn": "123", "dob": "1990-01-01", "email": "a@b.co"})
     assert out == {"first_name": "Ann", "last_name": "Lee", "industry": "ecommerce", "loan_amount": "75000",
                    "email": "a@b.co"}
+
+
+# ---- after the file is sent: live status, lender requests, next lender ----------------------
+
+def _capture(monkeypatch):
+    sent = {"email": [], "handoff": []}
+    monkeypatch.setattr("app.services.email_service.send_email", lambda *a, **k: sent["email"].append(a))
+    monkeypatch.setattr("app.engine.handoff_service.send_lender_handoff_email", lambda *a: sent["handoff"].append(a))
+    return sent
+
+
+def _direct_submitted(monkeypatch, sent):
+    _go_live(monkeypatch)
+    url = client.post("/apply/start?name=Sam%20Rivera&email=sam@example.com",
+                      headers={"Accept": "application/json"}).json()["url"]
+    body = _widget_body()
+    body["applicant"].update({"first_name": "Sam", "last_name": "Rivera", "email": "sam@example.com",
+                              "credit_band": "720_plus"})
+    body["business"].update({"industry": "retail", "annual_revenue": 3_000_000,
+                             "annual_net_operating_income": 900_000, "annual_debt_payments": 50_000, "years_in_business": 8})
+    body["loan"]["amount"] = 150_000
+    assert client.post(f"{url}/submit", json=body).status_code == 200
+    page = client.get(url).text
+    if "may qualify" not in page:
+        pytest.skip("no lender matched this profile")
+    for doc in sorted(set(re.findall(r"data-doc='([a-z_]+)'", page))):
+        assert client.put(f"{url}/documents/{doc}?filename={doc}.pdf", content=PDF).status_code == 201
+    assert client.post(f"{url}/send").status_code == 200, client.get(url).text[-500:]
+    status_url = sent["handoff"][-1][3]
+    return url, "/lender-status/" + status_url.rsplit("/", 1)[1]
+
+
+def test_direct_applicant_tracker_requests_and_next_lender(monkeypatch):
+    sent = _capture(monkeypatch)
+    url, lender_url = _direct_submitted(monkeypatch, sent)
+
+    # 1. Live status: the send itself emails the applicant, and the page is now a tracker.
+    subjects = [a[1] for a in sent["email"]]
+    assert any("Sent to" in s for s in subjects), subjects
+    page = client.get(url).text
+    assert "Sent to" in page and "We email you whenever this changes" in page and "History" in page
+
+    # 2. The lender asks for a document through us; the applicant is emailed a link to answer.
+    lp = client.get(lender_url).text
+    assert "Applicant" in lp and "Send to applicant" in lp
+    n = len(sent["email"])
+    r = client.post(f"{lender_url}/applicant", content="doc_type=debt_schedule&body=Please+add+your+debt+schedule",
+                    headers={"Content-Type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 200 and "sent to the applicant" in r.text
+    to, subject, html = sent["email"][n]
+    assert to == "sam@example.com" and "needs something" in subject and "/widget/" in html
+    page = client.get(url).text
+    assert "asked for" in page and "data-doc='debt_schedule'" in page
+
+    # The applicant can upload only what was asked for, and the lender hears about it.
+    assert client.put(f"{url}/documents/balance_sheet?filename=b.pdf", content=PDF).status_code == 409
+    n = len(sent["email"])
+    assert client.put(f"{url}/documents/debt_schedule?filename=d.pdf", content=PDF).status_code == 201
+    assert any("Applicant update" in a[1] for a in sent["email"][n:])
+    assert "data-doc='debt_schedule'" not in client.get(url).text          # request resolved
+    assert "(uploaded)" in client.get(lender_url).text
+
+    # Messages both ways.
+    n = len(sent["email"])
+    assert client.post(f"{url}/messages", json={"body": "Sent it - anything else?"}).status_code == 200
+    assert any("Applicant update" in a[1] for a in sent["email"][n:])
+    assert "Sent it - anything else?" in client.get(lender_url).text
+
+    # 3. Lender declines: applicant is emailed and offered the next-best lender, if there is one.
+    n = len(sent["email"])
+    from app.engine.lender_links import REASON_CODES
+    reason = next(iter(REASON_CODES))
+    r = client.post(lender_url, content=f"status=declined&reason_code={reason}",
+                    headers={"Content-Type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 200
+    assert any("Not approved" in a[1] for a in sent["email"][n:])
+    page = client.get(url).text
+    assert "Not approved by" in page
+    if "Send my file to" not in page:
+        pytest.skip("only one lender fit this profile")
+    nxt = re.search(r"data-lender='([^']+)'", page).group(1)
+    assert client.post(f"{url}/next-lender", json={"lender": nxt}).status_code == 422          # consent needed
+    assert client.post(f"{url}/next-lender", json={"lender": "Nope Bank", "consent_accepted": True}).status_code == 422
+    handoffs = len(sent["handoff"])
+    r = client.post(f"{url}/next-lender", json={"lender": nxt, "consent_accepted": True})
+    assert r.status_code == 200, r.text
+    page = client.get(url).text
+    if f"Sent to {nxt}" in page:
+        assert len(sent["handoff"]) == handoffs + 1      # documents carried over, sent straight away
+    else:
+        assert "upload your documents" in page            # that lender wants more documents first
+
+    from app.db.session import SessionLocal
+    from app.models.partner import Consent, Referral
+    db = SessionLocal()
+    child = db.query(Referral).filter(Referral.lender_name == nxt, Referral.parent_referral_id.isnot(None)) \
+        .order_by(Referral.id.desc()).first()
+    assert child is not None
+    consent = db.query(Consent).filter(Consent.referral_id == child.id).one()
+    assert consent.consent_version.endswith("+next-lender-v1")
+    db.close()
+    # The history covers both lenders.
+    assert "Not approved by" in page and nxt in page
+
+
+def test_lender_cannot_message_partner_applicants(monkeypatch, sandbox_key):
+    from app.db.session import SessionLocal
+    from app.engine import applicant_service as AS
+    from app.models.partner import Referral
+    ref_id = _prequalified(sandbox_key)
+    db = SessionLocal()
+    ref = db.query(Referral).filter(Referral.public_id == ref_id).one()
+    assert not AS.can_message(db, ref)
+    with pytest.raises(PermissionError):
+        AS.lender_message(db, ref, "hi", "Bank")
+    db.close()
+
+
+def test_per_lender_document_list():
+    lenders = client.get("/admin/lenders", headers=ADMIN).json()
+    lender = next(l for l in (lenders if isinstance(lenders, list) else lenders["lenders"]) if l["name"] == "Celtic Bank")
+    bad = client.patch(f"/admin/lenders/{lender['id']}", json={"required_doc_types": ["tarot_reading"]}, headers=ADMIN)
+    assert bad.status_code == 422
+    ok = client.patch(f"/admin/lenders/{lender['id']}", json={"required_doc_types": ["bank_statement", "debt_schedule"]},
+                      headers=ADMIN)
+    assert ok.status_code == 200 and ok.json()["required_doc_types"] == ["bank_statement", "debt_schedule"]
+    from app.engine.documents import required_doc_types
+    import json as _json
+    assert required_doc_types(True, _json.dumps(["bank_statement", "debt_schedule"])) == \
+        ["bank_statement", "debt_schedule", "personal_financial_statement"]
+    assert client.patch(f"/admin/lenders/{lender['id']}", json={"required_doc_types": []}, headers=ADMIN).json()[
+        "required_doc_types"] == []

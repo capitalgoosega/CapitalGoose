@@ -36,6 +36,8 @@ class Referral(Base):
     application_id = Column(Integer, ForeignKey("applications.id"), nullable=False, unique=True)
     external_ref = Column(String, nullable=True, index=True)
     idempotency_key = Column(String, nullable=True)
+    # Set when the applicant asked us to send their file to the next lender after a decline.
+    parent_referral_id = Column(Integer, ForeignKey("referrals.id"), nullable=True, index=True)
 
     status = Column(String, nullable=False, default="received", index=True)
     business_name = Column(String, nullable=True)
@@ -187,4 +189,22 @@ class BankNote(Base):
     author = Column(String, nullable=False)          # bank | capital_goose
     author_label = Column(String, nullable=True)     # e.g. the bank user's email, or a Capital Goose name
     body = Column(String, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_now, index=True)
+
+
+class FileMessage(Base):
+    """
+    The conversation on one file between the lender and the applicant, carried by Capital Goose.
+    A lender message can ask for a specific document (request_doc_type); it is resolved when the
+    applicant uploads one. Append-only apart from resolved_at.
+    """
+    __tablename__ = "file_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    referral_id = Column(Integer, ForeignKey("referrals.id"), nullable=False, index=True)
+    author = Column(String, nullable=False)          # lender | applicant | capital_goose
+    author_label = Column(String, nullable=True)     # lender name or bank user email; applicant first name
+    body = Column(String, nullable=False)
+    request_doc_type = Column(String, nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=_now, index=True)
