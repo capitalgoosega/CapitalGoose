@@ -190,3 +190,23 @@ def root():
     return {
         "message": "Capitol Goose Programmatic Underwriting API Running"
     }
+
+
+# ---- TEST COPY ONLY: the outbox of emails that would have been sent -------------------------------
+from html import escape as _esc
+from fastapi.responses import HTMLResponse as _HTML
+from app.services.email_service import TEST_OUTBOX as _OUTBOX
+
+
+@app.get("/test-outbox", response_class=_HTML, include_in_schema=False)
+def _test_outbox():
+    rows = []
+    for m in reversed(_OUTBOX):
+        body = m["body"] if m["html"] else "<pre style='white-space:pre-wrap;font:14px system-ui'>" + _esc(m["body"]) + "</pre>"
+        rows.append(f"<div style='border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px;margin:10px 0'>"
+                    f"<div style='color:#64748b;font-size:13px'>{_esc(m['at'])} &middot; to <b>{_esc(m['to'])}</b></div>"
+                    f"<div style='font-weight:700;margin:4px 0'>{_esc(m['subject'])}</div>{body}</div>")
+    return ("<!doctype html><meta name=viewport content='width=device-width'><meta http-equiv=refresh content=10>"
+            "<body style='font-family:system-ui;max-width:640px;margin:0 auto;padding:16px'>"
+            "<h2>Test outbox</h2><p style='color:#64748b'>Test copy: these emails were NOT sent. Refreshes every 10 seconds.</p>"
+            + ("".join(rows) or "<p>No emails yet.</p>") + "</body>")

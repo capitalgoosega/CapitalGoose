@@ -98,7 +98,20 @@ def _send_via_resend(to, subject, body, html=False):
         raise RuntimeError(f"Resend {response.status_code}: {response.text[:200]}")
 
 
+# TEST COPY ONLY (branch test-copy-no-email, never merged): nothing is ever sent. Every email is kept
+# here and shown at /test-outbox, so a live test can't reach a real lender or applicant.
+TEST_OUTBOX = []
+
+
 def _deliver(to, subject, body, html=False):
+    from datetime import datetime, timezone
+    TEST_OUTBOX.append({"at": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"), "to": to, "subject": subject,
+                        "body": body, "html": html})
+    print(f"TEST COPY: email to {to} kept in /test-outbox, not sent")
+    return
+
+
+def _deliver_real(to, subject, body, html=False):
     """Send via Resend when EMAIL_PROVIDER=resend, else SMTP if configured, else the Gmail API.
     If the preferred route fails, fall back to Gmail so a lender email is never lost."""
     message = _build_message(to, subject, body, html=html)
