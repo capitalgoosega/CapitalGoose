@@ -385,6 +385,13 @@ def _timeline_html(db, referral):
     return f"<h3>History</h3><ul class='tl'>{''.join(items)}</ul>" if items else ""
 
 
+def _live_html(db, referral):
+    """Keeps the applicant's page current without a refresh (see applicant_service.LIVE_JS)."""
+    return ("<p class='muted' id='livenote' aria-live='polite'></p>"
+            f"<div id='live' data-url='' data-v='{escape(AS.version(db, referral))}'></div>"
+            f"<script nonce='__NONCE__'>{AS.LIVE_JS}</script>")
+
+
 def _tracker_html(db, referral):
     """The applicant's status page after their file has been sent."""
     title, text = AS.label_for(referral.status, referral.lender_name)
@@ -458,6 +465,7 @@ def _result_html(db, referral, partner):
             nxt += ("<p class='muted'>We emailed you a private link to this page, so you can come back any time to "
                     "finish uploading and follow your file.</p>" + _timeline_html(db, referral))
         inner = "<div class='brand'>Capital Goose</div>" + inner
+        nxt += _live_html(db, referral)
     return (f"{inner}{nxt}<div id='res' data-ref='{escape(referral.public_id)}' data-status='{escape(referral.status)}' "
             f"data-matched='{'true' if pre['matched'] else 'false'}'></div><script nonce='__NONCE__'>{_JS_RESULT}</script>")
 
@@ -617,6 +625,14 @@ async def upload(token: str, doc_type: str, filename: str, request: Request, db:
     if requested:
         AS.after_requested_upload(db, referral, doc_type)
     return {"ok": True}
+
+
+@router.get("/{token}/version", tags=["widget"])
+def live_version(token: str, request: Request, db: Session = Depends(get_db)):
+    sess, partner, referral, err = _active_session(db, token, request)
+    if err:
+        return err
+    return JSONResponse({"v": AS.version(db, referral)}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/{token}/messages", tags=["widget"])

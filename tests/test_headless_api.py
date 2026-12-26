@@ -612,3 +612,60 @@ def test_document_list_explains_each_document(monkeypatch):
         assert DOC_HINTS[doc].split(":")[0][:30] in page.replace("&#x27;", "'")
     if "data-doc='sba_form_1919'" in page:
         assert "sba.gov/document/sba-form-1919" in page
+
+
+def test_lender_summary_live_versions_and_first_nudge(monkeypatch):
+    sent = _capture(monkeypatch)
+    url, lender_url = _direct_submitted(monkeypatch, sent)
+
+    # The lender sees a one-page summary first: request, business, figures, credit range, documents.
+    lp = client.get(lender_url).text
+    assert "File summary" in lp and "Existing debt coverage" in lp and "18.0x" in lp
+    assert "self-reported, not verified" in lp and "Why it matched your criteria" in lp
+    assert re.search(r"Documents \((\d+) of \1 received\)", lp)
+    assert "Sam" not in lp.split("File summary")[1].split("Update this file")[0]   # no personal details
+    assert "id='live'" in lp and "/version" in lp
+
+    # Live updates: both sides' version changes when the other side acts.
+    v_app = client.get(f"{url}/version").json()["v"]
+    v_lender = client.get(f"{lender_url}/version").json()["v"]
+    client.post(f"{lender_url}/applicant", content="body=Quick+question",
+                headers={"Content-Type": "application/x-www-form-urlencoded"})
+    assert client.get(f"{url}/version").json()["v"] != v_app
+    assert client.get(f"{lender_url}/version").json()["v"] != v_lender
+    assert client.get("/lender-status/not-a-token/version").status_code == 404
+    page = client.get(url).text
+    assert "id='live'" in page and "within one business day" in page
+
+    # One business day later, a lender that hasn't confirmed receipt gets a nudge (once).
+    from app.db.session import SessionLocal
+    from app.engine.followup_service import run_due
+    from app.models.partner import FollowUp, Referral, StatusEvent
+    import app.engine.followup_service as FSV
+    reminders = []
+    monkeypatch.setattr(FSV, "send_lender_reminder_email", lambda *a: reminders.append(a))
+    db = SessionLocal()
+    token = url.rsplit("/", 1)[1]
+    from app.engine.lender_links import hash_link_token
+    from app.models.partner import WidgetSession
+    ref = db.query(Referral).filter(Referral.id == db.query(WidgetSession).filter(
+        WidgetSession.token_hash == hash_link_token(token)).one().referral_id).one()
+    submitted = db.query(StatusEvent).filter(StatusEvent.referral_id == ref.id, StatusEvent.status == "submitted").one().created_at
+    submitted = submitted if submitted.tzinfo else submitted.replace(tzinfo=timezone.utc)
+    later = submitted + timedelta(days=4)            # at least one business day, whatever the weekday
+    run_due(db, now=later)
+    run_due(db, now=later)
+    kinds = [f.kind for f in db.query(FollowUp).filter(FollowUp.referral_id == ref.id).all()]
+    mine = [r for r in reminders if r[2] == ref.public_id]
+    assert kinds.count("lender_d1") == 1 and len(mine) == 1 and mine[0][4] == 0
+    db.close()
+
+
+def test_first_nudge_email_wording(monkeypatch):
+    sent = []
+    monkeypatch.setattr("app.services.email_service.send_email", lambda *a, **k: sent.append(a))
+    from app.services.email_service import send_lender_reminder_email
+    send_lender_reminder_email("bank@example.com", "Celtic Bank", "ref_x", "https://x/lender-status/t", 0)
+    assert "yesterday" in sent[0][2] and "waiting to hear that it arrived" in sent[0][2]
+    send_lender_reminder_email("bank@example.com", "Celtic Bank", "ref_x", "https://x/lender-status/t", 2)
+    assert "2 week(s) ago" in sent[1][2]

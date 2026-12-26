@@ -1,7 +1,8 @@
 """
 When to nudge. Pure functions, no database.
 
-Lender: a weekly status reminder while a file is still open (up to 8 weeks).
+Lender: a nudge one business day after submission if they haven't confirmed they received the file,
+then a weekly status reminder while the file is still open (up to 8 weeks).
 Borrower: a check-in at 30, 60 and 90 days after submission.
 
 Only the CURRENT window is ever sent. If the app was down for a month, we do
@@ -23,6 +24,17 @@ BORROWER_ANSWERS = {
 }
 
 
+LENDER_FIRST_NUDGE = "lender_d1"
+
+
+def next_business_day(dt):
+    """The same time one business day later (Friday -> Monday)."""
+    out = dt + timedelta(days=1)
+    while out.weekday() >= 5:      # Saturday, Sunday
+        out += timedelta(days=1)
+    return out
+
+
 def lender_kind(week: int) -> str:
     return f"lender_w{week}"
 
@@ -39,6 +51,10 @@ def due_followups(now, submitted_at, status, sent_kinds):
     due = []
 
     age = now - submitted_at
+    # Not yet confirmed as received: nudge after one business day (until the weekly reminders start).
+    if (status == S.SUBMITTED and next_business_day(submitted_at) <= now < submitted_at + timedelta(days=7)
+            and LENDER_FIRST_NUDGE not in sent):
+        due.append(LENDER_FIRST_NUDGE)
     week = int(age.total_seconds() // (7 * 86400))     # completed weeks since submission
     if 1 <= week <= MAX_LENDER_WEEKS and lender_kind(week) not in sent:
         due.append(lender_kind(week))

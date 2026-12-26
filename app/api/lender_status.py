@@ -10,12 +10,13 @@ from html import escape
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.engine import statuses as S
 from app.engine import applicant_service as AS
+from app.engine import file_summary as FS
 from app.engine.documents import DOC_TYPES
 from app.engine.lender_links import REASON_CODES, allowed_actions, hash_link_token
 from app.engine.referral_service import InvalidTransition, record_status
@@ -37,6 +38,10 @@ _STYLE = (
     "background:#0f766e;color:#fff;border-radius:8px;cursor:pointer}"
     "button.alt{background:#fff;color:#0f766e}select{font-size:16px;padding:8px;margin:8px 0}"
     ".muted{color:#475569}textarea{width:100%;box-sizing:border-box;font-size:16px;padding:8px}"
+    ".sum{border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px;margin:12px 0}"
+    ".sum table{border-collapse:collapse;width:100%}.sum th{text-align:left;font-weight:600;padding:4px 8px 4px 0;"
+    "vertical-align:top;width:45%;color:#334155}.sum td{padding:4px 0}.sum h4{margin:12px 0 4px}"
+    ".docs{list-style:none;padding-left:0}"
     ".msg{border-left:3px solid #99f6e4;padding:4px 10px;margin:8px 0}.msg.me{border-color:#0f766e}.msg small{display:block;color:#64748b}"
 )
 
@@ -90,8 +95,12 @@ def show(token: str, db: Session = Depends(get_db)):
         f"{' &middot; ' + escape(referral.business_name) if referral.business_name else ''}<br>"
         f"Current status: <strong>{escape(referral.status.replace('_', ' '))}</strong>"
         f"{' &middot; ' + escape(bank.name) if bank else ''}</p>"
+        f"{FS.html(FS.build(db, referral), escape)}"
         f"<p>Update this file:</p>{_form(token, referral)}"
         f"{_applicant_html(db, token, referral)}"
+        "<p class='muted' id='livenote' aria-live='polite'></p>"
+        f"<div id='live' data-url='/lender-status/{escape(token)}/version' data-v='{escape(AS.version(db, referral))}'></div>"
+        f"<script>{AS.LIVE_JS}</script>"
     )
     return _page("Capital Goose - file status", body)
 
@@ -117,6 +126,14 @@ def _applicant_html(db, token, referral):
                 "<p class='muted'>The applicant is emailed and answers through Capital Goose. Uploaded documents appear "
                 "in the secure portal with your existing access code.</p>")
     return f"<h3>Applicant</h3>{thread or '<p class=muted>No messages yet.</p>'}{form}"
+
+
+@router.get("/{token}/version", tags=["lender-status"])
+def live_version(token: str, db: Session = Depends(get_db)):
+    link, referral = _load(db, token)
+    if not link:
+        return JSONResponse({"detail": "Link not available"}, status_code=404)
+    return JSONResponse({"v": AS.version(db, referral)}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/{token}/applicant", response_class=HTMLResponse, tags=["lender-status"])
@@ -168,4 +185,6 @@ async def update(token: str, request: Request, db: Session = Depends(get_db)):
         link.revoked = True   # nothing further to report
     db.commit()
     log_event(db, f"[lender-link] referral {referral.public_id} -> {status} by {bank.name if bank else 'lender'}")
-    return _page("Thank you", f"<p>Recorded: <strong>{escape(status.replace('_', ' '))}</strong>.</p>")
+    return _page("Thank you", f"<p>Recorded: <strong>{escape(status.replace('_', ' '))}</strong>."
+                              f"{' The applicant has been told.' if AS.applies_to(db, referral) else ''}</p>"
+                              + ("" if link.revoked else f"<p><a href='/lender-status/{escape(token)}'>Back to the file</a></p>"))

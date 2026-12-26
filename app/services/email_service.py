@@ -283,9 +283,11 @@ def send_lender_handoff_email(recipient_email, bank_name, code, status_url):
 
 def send_lender_reminder_email(recipient_email, bank_name, reference, status_url, weeks_open):
     # Reference id only; no applicant details in email.
+    when = (f"sent to {bank_name} about {weeks_open} week(s) ago" if weeks_open
+            else f"sent to {bank_name} yesterday. The applicant is waiting to hear that it arrived")
     body = (
         "Hello,\n\n"
-        f"A quick check on file {reference}, sent to {bank_name} about {weeks_open} week(s) ago.\n\n"
+        f"A quick check on file {reference}, {when}.\n\n"
         "One tap tells us where it stands (received, approved, closing, funded or declined). "
         "This link is private to this file; please do not forward it:\n\n"
         f"{status_url}\n\n"

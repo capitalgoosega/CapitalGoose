@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.engine import statuses as S
 from app.engine import applicant_service as AS
+from app.engine import file_summary as FS
 from app.engine.documents import DOC_TYPES
 from app.engine.bank_summary import days_between, needs_response, summarize_files
 from app.engine.lender_links import REASON_CODES, allowed_actions
@@ -147,6 +148,8 @@ def file_detail(public_id: str, ctx=Depends(_auth), db: Session = Depends(get_db
                    "label": n.author_label, "body": n.body, "at": _iso(n.created_at)} for n in notes],
         "actions": [{"status": s, "label": label} for s, label in allowed_actions(ref.status)],
         "reasons": REASON_CODES,
+        "summary": FS.build(db, ref),
+        "version": AS.version(db, ref),
         # Conversation with the applicant, through Capital Goose (direct customers only).
         "applicant": {
             "can_message": AS.can_message(db, ref),
@@ -229,6 +232,7 @@ def ask_applicant(public_id: str, payload: ApplicantRequestIn, ctx=Depends(_auth
 
 
 _STYLE = """
+.sum{border-collapse:collapse;width:100%;margin:6px 0 10px}.sum th{text-align:left;font-weight:600;padding:3px 8px 3px 0;color:#334155;width:45%}.sum td{padding:3px 0}
 *{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:#f1f5f9;color:#0f172a}
 header{background:#0f766e;color:#fff;padding:14px 20px;display:flex;justify-content:space-between;align-items:center}
 header h1{font-size:18px;margin:0}header button{background:transparent;border:1px solid #fff;color:#fff;border-radius:8px;padding:6px 12px;cursor:pointer}
@@ -293,9 +297,35 @@ _JS = """
       el('td',{class:'muted',text:f.days_since_update==null?'':(f.days_since_update+'d ago')})]);
       tr.addEventListener('click',function(){openFile(f.reference);});b.appendChild(tr);});}).catch(function(){});}
 
+  var liveRef=null, liveV=null, liveTimer=null;
+  function typing(){var a=document.activeElement;if(a&&(a.tagName==='TEXTAREA'||a.tagName==='INPUT'||a.tagName==='SELECT'))return true;
+    var t=$('detail').querySelectorAll('textarea');for(var i=0;i<t.length;i++){if(t[i].value.trim())return true;}return false;}
+  function watch(ref,v){liveRef=ref;liveV=v;if(liveTimer)clearTimeout(liveTimer);
+    liveTimer=setTimeout(function poll(){if(liveRef!==ref)return;
+      if(document.visibilityState!=='visible'||typing()){liveTimer=setTimeout(poll,15000);return;}
+      api('/bank/api/files/'+encodeURIComponent(ref)).then(function(d){if(liveRef!==ref)return;
+        if(d.version!==liveV){openFile(ref);}else{liveTimer=setTimeout(poll,15000);}})
+      .catch(function(){liveTimer=setTimeout(poll,60000);});},15000);}
+  function sumTable(s){var t=el('table',{class:'sum'});function row(k,v){t.appendChild(el('tr',{},[el('th',{text:k}),el('td',{text:v})]));}
+    var fi=s.financials||{};
+    row('Request',[money(s.request.amount),s.request.loan_type].filter(Boolean).join(' - '));
+    row('Business',[s.business.name,s.business.industry,s.business.state].filter(Boolean).join(' - '));
+    row('Time in business',s.business.years_in_business!=null?s.business.years_in_business+' years':'Not provided');
+    row('Annual revenue',fi.annual_revenue!=null?money(fi.annual_revenue):'Not provided');
+    row('Net operating income',fi.annual_net_operating_income!=null?money(fi.annual_net_operating_income):'Not provided');
+    row('Existing debt payments',fi.annual_debt_payments!=null?money(fi.annual_debt_payments)+' / year':'Not provided');
+    row('Existing debt coverage',fi.existing_debt_coverage?fi.existing_debt_coverage+'x':(fi.annual_debt_payments?'Not available':'No existing debt'));
+    row('Credit',s.credit||'Not provided');
+    var got=s.documents.filter(function(x){return x.received;}).length;
+    row('Documents',got+' of '+s.documents.length+' received'+(s.open_requests?(' - '+s.open_requests+' requested from applicant'):''));
+    return t;}
   function openFile(ref){api('/bank/api/files/'+encodeURIComponent(ref)).then(function(d){var p=$('detail');p.textContent='';show('detail',true);
+    watch(ref,d.version);
     var f=d.file;p.appendChild(el('h3',{text:(f.business||'File')+' - '+f.reference}));
     p.appendChild(el('p',{class:'muted',text:[money(f.amount),f.loan_type,f.state,'Status: '+label(f.status)].filter(Boolean).join(' | ')}));
+    if(d.summary){p.appendChild(el('h4',{text:'File summary'}));p.appendChild(sumTable(d.summary));
+      if(d.summary.why_matched&&d.summary.why_matched.length){var ul=el('ul');d.summary.why_matched.forEach(function(w){ul.appendChild(el('li',{text:w}));});
+        p.appendChild(el('p',{class:'muted',text:'Why it matched your criteria (figures provided by the applicant):'}));p.appendChild(ul);}}
     var err=el('div',{class:'err'});
     if(d.actions.length){var reason=el('select',{},[el('option',{value:'',text:'If declining, choose a reason'})]);
       Object.keys(d.reasons).forEach(function(k){reason.appendChild(el('option',{value:k,text:d.reasons[k]}));});
