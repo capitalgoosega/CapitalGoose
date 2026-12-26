@@ -33,7 +33,8 @@ REMATCH_CONSENT_SUFFIX = "+next-lender-v1"
 # What the applicant sees for each status.
 APPLICANT_STATUS = {
     S.PREQUALIFIED: ("Matched", "You matched with {lender}. Upload your documents to send your file."),
-    S.SUBMITTED: ("Sent to {lender}", "Your file was sent to {lender}. We'll tell you as soon as they update it."),
+    S.SUBMITTED: ("Sent to {lender}", "Your file was sent to {lender}. We've asked them to confirm they received it "
+                  "within one business day, and we'll tell you the moment they do."),
     S.LENDER_RECEIVED: ("Under review", "{lender} received your file and is reviewing it."),
     S.APPROVED: ("Approved by {lender}", "{lender} marked your request as approved. They'll contact you about the "
                  "terms and next steps."),
@@ -383,3 +384,45 @@ def rematch_consent_text(lender_name):
     return (f"I agree that Capital Goose may share the information and documents I already provided, including the "
             f"credit score range I selected, with {lender_name}, only so that {lender_name} can evaluate my request. "
             "Everything else I agreed to before still applies.")
+
+
+# ---- live updates ------------------------------------------------------------------------------
+
+def version(db, referral):
+    """Changes whenever anything either side should see changes (status, messages, documents)."""
+    from app.models.document_blob import DocumentBlob
+    P = _models()
+    refs = chain(db, referral)
+    ids = [r.id for r in refs]
+    last_event = db.query(P.StatusEvent.id).filter(P.StatusEvent.referral_id.in_(ids)) \
+        .order_by(P.StatusEvent.id.desc()).first()
+    msgs = db.query(P.FileMessage).filter(P.FileMessage.referral_id.in_(ids)).all()
+    docs = db.query(DocumentBlob.id).filter(DocumentBlob.application_id == refs[-1].application_id).count()
+    parts = [refs[-1].id, refs[-1].status, last_event[0] if last_event else 0, len(msgs),
+             sum(1 for m in msgs if m.resolved_at), docs]
+    return "-".join(str(p) for p in parts)
+
+
+# Reloads the page when the other side does something. Waits while the user is typing or
+# choosing a file, polls only while the tab is visible, and backs off after an hour.
+LIVE_JS = """
+(function(){
+  var live=document.getElementById('live'); if(!live)return;
+  var url=live.dataset.url||(location.pathname.replace(/\/$/,'')+'/version'), v=live.dataset.v, started=Date.now();
+  function busy(){var a=document.activeElement;
+    if(a&&(a.tagName==='TEXTAREA'||a.tagName==='INPUT'||a.tagName==='SELECT'))return true;
+    var t=document.querySelectorAll('textarea');for(var i=0;i<t.length;i++){if(t[i].value.trim())return true;}
+    var f=document.querySelectorAll('input[type=file]');for(var j=0;j<f.length;j++){if(f[j].files&&f[j].files.length)return true;}
+    return false;}
+  function tick(){
+    var wait=(Date.now()-started>3600000)?120000:15000;
+    if(document.visibilityState!=='visible'){setTimeout(tick,wait);return;}
+    fetch(url,{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(j){
+      if(j&&j.v&&j.v!==v){ if(busy()){var n=document.getElementById('livenote');if(n)n.textContent='This file was just updated. It will refresh when you finish.';setTimeout(tick,5000);return;}
+        location.reload(); return; }
+      setTimeout(tick,wait);
+    }).catch(function(){setTimeout(tick,wait*2);});
+  }
+  setTimeout(tick,15000);
+})();
+"""

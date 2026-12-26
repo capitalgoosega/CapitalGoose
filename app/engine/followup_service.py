@@ -34,8 +34,8 @@ def _send_one(db, referral, kind):
     if not lender:
         return False
 
-    if kind.startswith("lender_w"):
-        weeks = int(kind[len("lender_w"):])
+    if kind.startswith("lender_"):
+        weeks = int(kind[len("lender_w"):]) if kind.startswith("lender_w") else 0
         recipient, suppress = resolve_recipient(db, referral, lender.contact_email, lender.name)
         token, token_hash = new_link_token()
         row = FollowUp(referral_id=referral.id, kind=kind, suppressed=suppress)

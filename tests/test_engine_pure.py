@@ -207,8 +207,15 @@ def test_check_upload():
 def test_followups_schedule():
     t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
     d = lambda days: t0 + timedelta(days=days)   # noqa: E731
-    assert due_followups(d(3), t0, S.SUBMITTED, []) == []
-    assert due_followups(d(7), t0, S.SUBMITTED, []) == ["lender_w1"]
+    # One business day after submission (Thu -> Fri), nudge a lender that hasn't confirmed receipt.
+    assert due_followups(t0 + timedelta(hours=20), t0, S.SUBMITTED, []) == []
+    assert due_followups(d(1), t0, S.SUBMITTED, []) == ["lender_d1"]
+    assert due_followups(d(3), t0, S.SUBMITTED, ["lender_d1"]) == []
+    assert due_followups(d(3), t0, S.LENDER_RECEIVED, []) == []           # already confirmed
+    fri = datetime(2026, 1, 2, 15, tzinfo=timezone.utc)                     # Friday -> Monday
+    assert due_followups(fri + timedelta(days=2), fri, S.SUBMITTED, []) == []
+    assert due_followups(fri + timedelta(days=3), fri, S.SUBMITTED, []) == ["lender_d1"]
+    assert due_followups(d(7), t0, S.SUBMITTED, ["lender_d1"]) == ["lender_w1"]
     assert due_followups(d(7), t0, S.SUBMITTED, ["lender_w1"]) == []
     # Down for a month: only the current week, never a burst.
     assert due_followups(d(30), t0, S.APPROVED, []) == ["lender_w4", "borrower_30"]
