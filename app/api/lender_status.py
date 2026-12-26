@@ -185,4 +185,6 @@ async def update(token: str, request: Request, db: Session = Depends(get_db)):
         link.revoked = True   # nothing further to report
     db.commit()
     log_event(db, f"[lender-link] referral {referral.public_id} -> {status} by {bank.name if bank else 'lender'}")
-    return _page("Thank you", f"<p>Recorded: <strong>{escape(status.replace('_', ' '))}</strong>.</p>")
+    return _page("Thank you", f"<p>Recorded: <strong>{escape(status.replace('_', ' '))}</strong>."
+                              f"{' The applicant has been told.' if AS.applies_to(db, referral) else ''}</p>"
+                              + ("" if link.revoked else f"<p><a href='/lender-status/{escape(token)}'>Back to the file</a></p>"))
