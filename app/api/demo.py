@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.core.client_ip import client_ip
 from app.db.session import get_db
 from app.engine import statuses as S
 from app.engine.handoff_service import document_summary
@@ -67,15 +68,12 @@ def _own(db, public_id):
     return ref
 
 
-def _ip(request: Request):
-    fwd = request.headers.get("x-forwarded-for")
-    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "?")
 
 
 @router.post("/session")
 def demo_session(request: Request, db: Session = Depends(get_db)):
     _enabled()
-    if not _limiter.allow(_ip(request)):
+    if not _limiter.allow(client_ip(request)):
         raise HTTPException(status_code=429, detail="Slow down")
     import secrets
     p = _partner(db)

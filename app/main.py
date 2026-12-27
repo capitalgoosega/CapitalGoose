@@ -174,6 +174,10 @@ app = FastAPI(
 )
 
 
+# Request limits and basic security headers for every route (see app/core/request_guard.py)
+from app.core.request_guard import RequestGuard
+app.add_middleware(RequestGuard)
+
 app.include_router(router)
 
 # Delivers queued partner webhooks (with retries). Set DISABLE_WEBHOOK_WORKER=1 to turn off.

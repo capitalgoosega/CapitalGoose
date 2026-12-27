@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy.orm import Session
 
+from app.core.client_ip import client_ip
 from app.db.session import get_db
 from app.engine.consent import consent_text_approved
 from app.engine.direct import get_direct_partner, industry_from_text, split_name
@@ -35,9 +36,6 @@ _ALIASES = {"amount": "loan_amount", "business_name": "legal_name", "company": "
             "revenue": "annual_revenue", "years": "years_in_business"}
 
 
-def _client_ip(request: Request):
-    fwd = request.headers.get("x-forwarded-for")
-    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else None)
 
 
 def prefill_from_params(params) -> dict:
@@ -92,7 +90,7 @@ def _page(inner, nonce, status=200):
 @router.get("", response_class=HTMLResponse, tags=["apply"])
 def apply_page(request: Request):
     nonce = secrets.token_urlsafe(16)
-    if not _page_limiter.allow(_client_ip(request)):
+    if not _page_limiter.allow(client_ip(request)):
         return _page("<p>Too many requests. Please wait a minute and try again.</p>", nonce, status=429)
     if not consent_text_approved():
         return _page("<h2>We'll be right back</h2><p class='muted'>Applications are paused for a moment. "
@@ -106,7 +104,7 @@ def apply_page(request: Request):
 
 @router.post("/start", tags=["apply"])
 def apply_start(request: Request, db: Session = Depends(get_db)):
-    if not _start_limiter.allow(_client_ip(request)):
+    if not _start_limiter.allow(client_ip(request)):
         return JSONResponse({"detail": "Too many requests. Please wait a minute and try again."}, status_code=429)
     if not consent_text_approved():
         return JSONResponse({"detail": "Applications are paused for a moment. Please try again shortly."}, status_code=503)

@@ -69,3 +69,39 @@ class SlidingWindowLimiter:
         pipe.expire(rkey, int(self.window) + 1)
         pipe.execute()
         return True
+
+    # --- failure counting (wrong passwords, bad links): look without adding, add separately ---
+
+    def count(self, key) -> int:
+        client = _redis() if self.clock is time.monotonic else None
+        if client is not None:
+            try:
+                now = time.time()
+                return int(client.zcount(f"cg:rl:{self.name}:{key}", now - self.window, "+inf"))
+            except Exception as e:
+                log.warning("rate limiter: Redis unavailable (%s); using in-process counts", type(e).__name__)
+        now = self.clock()
+        hits = self._hits[key]
+        while hits and now - hits[0] >= self.window:
+            hits.popleft()
+        return len(hits)
+
+    def record(self, key) -> None:
+        client = _redis() if self.clock is time.monotonic else None
+        if client is not None:
+            try:
+                now = time.time()
+                rkey = f"cg:rl:{self.name}:{key}"
+                pipe = client.pipeline()
+                pipe.zadd(rkey, {f"{now}:{uuid.uuid4().hex[:8]}": now})
+                pipe.expire(rkey, int(self.window) + 1)
+                pipe.execute()
+                return
+            except Exception as e:
+                log.warning("rate limiter: Redis unavailable (%s); using in-process counts", type(e).__name__)
+        self._hits[key].append(self.clock())
+        if len(self._hits) > 50000:   # keep memory bounded if many addresses show up
+            for k in list(self._hits)[:10000]:
+                if not self._hits[k] or self.clock() - self._hits[k][-1] >= self.window:
+                    self._hits.pop(k, None)
+

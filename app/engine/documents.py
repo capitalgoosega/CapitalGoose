@@ -102,3 +102,19 @@ def check_upload(data: bytes):
     if not content_type:
         return None, 415, "Only PDF, PNG or JPEG files are accepted"
     return content_type, None, None
+
+
+def check_and_clean(data: bytes):
+    """
+    check_upload, then opens and re-saves the file (see upload_safety) so only clean files are stored.
+    Returns (clean_bytes, content_type, None, None) if OK, else (None, None, http_status, message).
+    """
+    from app.engine.upload_safety import UploadRejected, clean_upload
+    content_type, status, msg = check_upload(data)
+    if status:
+        return None, None, status, msg
+    try:
+        return clean_upload(data, content_type), content_type, None, None
+    except UploadRejected as e:
+        return None, None, 422, str(e)
+
