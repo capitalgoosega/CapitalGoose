@@ -5,6 +5,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr
 from sqlalchemy.orm import Session
 
+from app.api import brand
 from app.db.session import get_db
 from app.models.bank_user import BankUser
 from app.models.bank_profile import BankProfile
@@ -191,18 +192,14 @@ def activate_confirm(payload: ActivateConfirmRequest, db: Session = Depends(get_
 # ---------- pages ----------
 
 ACTIVATE_PAGE = """<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-<title>Capital Goose - Activate Your Account</title>
-<style>
-body { font-family: Arial, sans-serif; max-width: 480px; margin: 60px auto; color: #222; }
-input { width: 100%; padding: 8px; margin: 6px 0 14px; box-sizing: border-box; }
-button { padding: 10px 16px; cursor: pointer; }
-code { font-size: 16px; word-break: break-all; }
-#error { color: #b00020; margin-top: 10px; }
-</style>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Capital Goose - Activate Your Account</title>
+<style>@@CSS@@</style>
 </head>
-<body>
+<body class="cg">
+@@HEADER@@
+<main class="cg-main narrow">
 <h2>Capital Goose — Activate Your Secure Account</h2>
 
 <div id="step1">
@@ -230,7 +227,8 @@ code { font-size: 16px; word-break: break-all; }
 </div>
 
 <div id="error"></div>
-
+</main>
+@@FOOTER@@
 <script>
 const token = new URLSearchParams(location.hash.replace(/^#/, '')).get('t') || '';
 
@@ -278,18 +276,14 @@ async function confirmSetup() {
 
 
 ACCESS_PAGE = """<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-<title>Capital Goose - Secure Bank Portal</title>
-<style>
-body { font-family: Arial, sans-serif; max-width: 480px; margin: 60px auto; color: #222; }
-input { width: 100%; padding: 8px; margin: 6px 0 14px; box-sizing: border-box; }
-button { padding: 10px 16px; cursor: pointer; }
-#error { color: #b00020; margin-top: 10px; }
-#docs li { margin: 8px 0; }
-</style>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Capital Goose - Secure Bank Portal</title>
+<style>@@CSS@@</style>
 </head>
-<body>
+<body class="cg">
+@@HEADER@@
+<main class="cg-main narrow">
 <h2>Capital Goose — Secure Document Portal</h2>
 
 <div id="login-section">
@@ -314,7 +308,8 @@ button { padding: 10px 16px; cursor: pointer; }
 </div>
 
 <div id="error"></div>
-
+</main>
+@@FOOTER@@
 <script>
 let token = null;
 let challenge = null;
@@ -402,6 +397,15 @@ async function downloadDoc(docId, filename) {
 </script>
 </body>
 </html>"""
+
+
+def _brand_page(html):
+    return (html.replace("@@CSS@@", brand.CSS + brand.BANK_EXTRA).replace("@@HEADER@@", brand.header_html())
+            .replace("@@FOOTER@@", brand.footer_html()))
+
+
+ACTIVATE_PAGE = _brand_page(ACTIVATE_PAGE)
+ACCESS_PAGE = _brand_page(ACCESS_PAGE)
 
 
 @router.get("/activate", response_class=HTMLResponse, tags=["bank-portal"])
