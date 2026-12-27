@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.exc import IntegrityError
 
-from app.engine.followups import ACTIVE, due_followups
+from app.engine import statuses as S
+from app.engine.followups import ACTIVE, DOC_REMINDERS, due_doc_reminder, due_followups
 from app.engine.handoff_service import HandoffError, _base_url, resolve_recipient
 from app.engine.lender_links import LINK_TTL_DAYS, new_link_token
 from app.models.application import Application
@@ -97,6 +98,34 @@ def run_due(db, now=None):
     return sent
 
 
+def run_doc_reminders(db, now=None):
+    """Unfinished-documents reminders for direct applicants. Returns how many were sent."""
+    from app.engine import applicant_service as AS
+    now = now or datetime.now(timezone.utc)
+    oldest = now - timedelta(days=max(end for _, _, end in DOC_REMINDERS))
+    sent = 0
+    for ref in (db.query(Referral)
+                .filter(Referral.status == S.PREQUALIFIED, Referral.created_at >= oldest).all()):
+        try:
+            kinds_sent = [k for (k,) in db.query(FollowUp.kind).filter(FollowUp.referral_id == ref.id).all()]
+            kind = due_doc_reminder(now, _aware(ref.created_at), ref.status, kinds_sent)
+            if not kind or not AS.applies_to(db, ref):
+                continue
+            db.add(FollowUp(referral_id=ref.id, kind=kind, suppressed=False))   # record first: at most once
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                continue
+            if AS.doc_reminder(db, ref, kind):
+                sent += 1
+                log_event(db, f"[followup] {kind} for referral {ref.public_id}")
+        except Exception:
+            db.rollback()
+            log.exception("document reminder error for %s", ref.public_id)
+    return sent
+
+
 def start_worker(session_factory, interval_seconds=3600):
     """Hourly loop started at boot. Disable with DISABLE_FOLLOWUPS=1."""
     import os
@@ -110,6 +139,7 @@ def start_worker(session_factory, interval_seconds=3600):
                 db = session_factory()
                 try:
                     run_due(db)
+                    run_doc_reminders(db)
                 finally:
                     db.close()
             except Exception:

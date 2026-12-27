@@ -431,3 +431,43 @@ LIVE_JS = """
   setTimeout(tick,15000);
 })();
 """
+
+
+# ---- unfinished documents ------------------------------------------------------------------------
+
+def doc_reminder(db, referral, kind):
+    """
+    Emails a direct applicant whose file isn't sent yet: what's done, what's left, and their link back.
+    Returns True if an email went out.
+    """
+    from app.engine.documents import DOC_TYPES
+    from app.engine.handoff_service import document_summary
+    if not applies_to(db, referral) or referral.status != S.PREQUALIFIED:
+        return False
+    app_row = _application(db, referral)
+    if not app_row or not app_row.email:
+        return False
+    summary = document_summary(db, referral)
+    required, missing = summary["required"], summary["missing"]
+    done = len(required) - len(missing)
+    lender = escape(referral.lender_name or "the lender")
+    last = kind == "docs_d3"
+    if missing:
+        subject = f"{done} of {len(required)} documents done for {referral.lender_name or 'your lender'}"
+        left = "".join(f"<li>{escape(DOC_TYPES.get(t, t))}</li>" for t in missing)
+        paras = [f"You've uploaded <strong>{done} of {len(required)}</strong> documents for {lender}. "
+                 f"{len(missing)} to go:<ul style='margin:8px 0 0;padding-left:20px'>{left}</ul>",
+                 "Pick up right where you left off. Your answers and uploads are saved."]
+        if any(t in missing for t in ("sba_form_1919", "personal_financial_statement")):
+            paras.append("The SBA forms come pre-filled with what you already told us, so you only "
+                         "complete the rest and sign.")
+        heading, label = f"{len(missing)} to go", "Finish my documents"
+    else:
+        subject = f"Your file is ready to send to {referral.lender_name or 'your lender'}"
+        paras = [f"All your documents are uploaded. One tap sends your file to {lender}."]
+        heading, label = "Your file is ready to send", "Send my file"
+    if last:
+        paras.append("This is our last reminder about this file.")
+    html = _wrap(_first_name(app_row), paras, status_link(db, referral), label, heading, eyebrow="Reminder")
+    return _send(db, referral, app_row.email, "the applicant", subject, html)
+

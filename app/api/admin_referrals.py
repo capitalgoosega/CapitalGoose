@@ -45,8 +45,8 @@ def list_referrals(
 @router.post("/followups/run")
 def run_followups(db: Session = Depends(get_db)):
     """Send any due lender reminders and borrower check-ins now (the hourly worker does this too)."""
-    from app.engine.followup_service import run_due
-    return {"sent": run_due(db)}
+    from app.engine.followup_service import run_doc_reminders, run_due
+    return {"sent": run_due(db), "doc_reminders": run_doc_reminders(db)}
 
 
 @router.get("/checkins/list")

@@ -387,3 +387,17 @@ def test_limiter_falls_back_locally_when_redis_is_down(monkeypatch):
     monkeypatch.setattr(ratelimit, "_redis_checked", True)
     lim = ratelimit.SlidingWindowLimiter(1, 60, name="t2")
     assert lim.allow("k") and not lim.allow("k")
+
+
+def test_doc_reminder_windows():
+    from datetime import datetime, timedelta, timezone
+    from app.engine.followups import due_doc_reminder
+    t0 = datetime(2026, 12, 27, 15, 0, tzinfo=timezone.utc)
+    at = lambda h: t0 + timedelta(hours=h)
+    assert due_doc_reminder(at(23), t0, "prequalified", []) is None
+    assert due_doc_reminder(at(25), t0, "prequalified", []) == "docs_d1"
+    assert due_doc_reminder(at(30), t0, "prequalified", ["docs_d1"]) is None
+    assert due_doc_reminder(at(73), t0, "prequalified", ["docs_d1"]) == "docs_d3"
+    assert due_doc_reminder(at(73), t0, "prequalified", []) == "docs_d3"        # never a backlog of both
+    assert due_doc_reminder(at(24 * 8), t0, "prequalified", []) is None        # too late: nothing
+    assert due_doc_reminder(at(25), t0, "submitted", []) is None               # already sent to the bank

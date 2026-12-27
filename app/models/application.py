@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String
+from sqlalchemy import Column, Integer, String, Text
 from app.db.session import Base
 
 class Application(Base):
@@ -13,3 +13,5 @@ class Application(Base):
     credit_score = Column(Integer)
     status = Column(String)
     lender = Column(String, nullable=True)
+    # Home address and phone, encrypted (see app.engine.applicant_contact). Used to pre-fill SBA forms.
+    contact_enc = Column(Text, nullable=True)
