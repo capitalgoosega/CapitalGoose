@@ -72,7 +72,8 @@ body.cg{{max-width:none;padding:0;background:{NAVY};color:#8A9BBF;font-family:In
 .cg input:focus,.cg select:focus,.cg textarea:focus{{outline:2px solid {ORANGE};outline-offset:1px;border-color:transparent}}
 .cg input::placeholder,.cg textarea::placeholder{{color:#6F7FA3}}
 .cg input[type=checkbox]{{width:22px;height:22px;accent-color:{ORANGE}}}
-.cg .chk label{{color:#F5F7FF;font-size:15px}}
+.cg .chk{{align-items:center;margin-top:16px}}.cg .chk label{{color:#F5F7FF;font-size:15px;margin:0}}.cg .chk input{{margin:0;flex:none}}
+.cg .cg-main>h3{{margin-top:32px}}.cg .doc .done{{margin-left:auto}}
 .cg .consent{{background:#0A1224;border:1px solid #24304F;border-radius:12px;max-height:180px;overflow:auto;padding:6px 16px;color:#A9B6D3;line-height:1.6}}
 .cg button{{background:{ORANGE};color:#000;font-family:'Space Grotesk',Inter,sans-serif;font-weight:600;font-size:17px;border-radius:10px;padding:15px;min-height:52px}}
 .cg button:hover{{background:#FFB24D}}.cg button[disabled]{{opacity:1;background:#3A3220;color:#B8A27A}}
@@ -176,7 +177,7 @@ def email_html(heading, first_name, paragraphs, link, link_label, eyebrow=None, 
     hi = f"Hi {escape(first_name)}," if first_name else "Hello,"
     body = "".join(f"<p style='margin:0 0 14px;font-size:15px;line-height:1.6;color:#3A4560'>{p}</p>" for p in paragraphs)
     tag = (f"<td align='right' style='font-family:Arial,sans-serif;font-size:11px;font-weight:bold;letter-spacing:.08em;"
-           f"color:{ORANGE}'>{escape(eyebrow)}</td>") if eyebrow else "<td></td>"
+           f"color:{ORANGE}'>{escape(eyebrow.upper())}</td>") if eyebrow else "<td></td>"
     button = (f"<table role='presentation' cellpadding='0' cellspacing='0' style='margin:6px 0 20px'><tr>"
               f"<td style='background:{ORANGE};border-radius:10px'><a href='{escape(link)}' style='display:inline-block;"
               f"padding:14px 24px;font-family:Arial,sans-serif;font-size:15px;font-weight:bold;color:#000000;"
