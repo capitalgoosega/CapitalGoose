@@ -17,6 +17,7 @@ export AWS_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY"
 export AWS_DEFAULT_REGION="${S3_REGION:-auto}"
 aws configure set default.s3.addressing_style virtual
 S3="aws s3 --endpoint-url $S3_ENDPOINT --only-show-errors"
+LS="aws s3 ls --endpoint-url $S3_ENDPOINT"   # ls takes no --only-show-errors
 
 STAMP=$(date -u +%Y-%m-%dT%H%MZ)
 WORK=$(mktemp -d)
@@ -33,7 +34,7 @@ printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --quiet --pinentry-mode loo
 
 KEY="daily/capitalgoose-$STAMP.dump.gpg"
 $S3 cp "$WORK/db.dump.gpg" "s3://$S3_BUCKET/$KEY"
-REMOTE=$($S3 ls "s3://$S3_BUCKET/$KEY" | awk '{print $3}')
+REMOTE=$($LS "s3://$S3_BUCKET/$KEY" | awk '{print $3}')
 LOCAL=$(wc -c < "$WORK/db.dump.gpg")
 [ "$REMOTE" = "$LOCAL" ] || { echo "backup: uploaded size $REMOTE does not match $LOCAL" >&2; exit 1; }
 echo "backup: uploaded $KEY ($LOCAL bytes, encrypted)"
@@ -46,7 +47,7 @@ fi
 # Retention runs only after a good upload. Names sort by date, so compare names with the cutoff.
 prune() {  # folder, days
   CUT="capitalgoose-$(date -u -d "@$(( $(date -u +%s) - $2 * 86400 ))" +%Y-%m-%dT%H%MZ)"
-  $S3 ls "s3://$S3_BUCKET/$1/" | awk '{print $4}' | while read -r NAME; do
+  { $LS "s3://$S3_BUCKET/$1/" || true; } | awk '{print $4}' | while read -r NAME; do
     case "$NAME" in capitalgoose-*.dump.gpg) ;; *) continue ;; esac
     if [ "$NAME" \< "$CUT" ]; then
       $S3 rm "s3://$S3_BUCKET/$1/$NAME" && echo "backup: removed old $1/$NAME"
