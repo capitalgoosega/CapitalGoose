@@ -72,15 +72,19 @@ _PAGE_JS = """
 
 
 def _page(inner, nonce, status=200):
-    csp = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; "
+    from app.api import brand
+    csp = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; {brand.csp_extra()}connect-src 'self'; "
            "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
     html = (
         "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<meta name='robots' content='noindex'><title>Capital Goose: see what you qualify for</title>"
-        f"<style nonce='{nonce}'>body{{font-family:system-ui,sans-serif;color:#0f172a;display:flex;min-height:90vh;"
-        "align-items:center;justify-content:center;margin:0;padding:16px}main{max-width:420px;text-align:center}"
-        "button{font-size:16px;padding:12px 18px;border:0;border-radius:8px;background:#0f766e;color:#fff}"
-        f".muted{{color:#475569}}</style></head><body><main>{inner}</main></body></html>"
+        f"<style nonce='{nonce}'>{brand.CSS}body{{font-family:Inter,system-ui,sans-serif;background:#0A0F1E;color:#8A9BBF;"
+        "display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:16px;box-sizing:border-box}"
+        "main{max-width:420px;text-align:center}main img{height:44px;width:auto}"
+        "h2{font-family:'Space Grotesk',Inter,sans-serif;color:#F5F7FF;font-size:26px}"
+        "button{font:600 16px 'Space Grotesk',Inter,sans-serif;padding:14px 22px;border:0;border-radius:10px;background:#FF9F1C;color:#000}"
+        f".muted{{color:#8A9BBF}}</style></head><body><main><img src='{brand.LOGO_URL}' alt='Capital Goose' width='168' height='44'>"
+        f"{inner}</main></body></html>"
     )
     return HTMLResponse(html, status_code=status, headers={
         "Content-Security-Policy": csp, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",

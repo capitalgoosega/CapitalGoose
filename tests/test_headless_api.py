@@ -402,7 +402,8 @@ def test_direct_customer_full_flow(monkeypatch):
 
     page = client.get(url)
     assert page.status_code == 200
-    assert "class='brand'>Capital Goose" in page.text and "Provided on behalf of" not in page.text
+    assert "<body class='cg'" in page.text and "alt='Capital Goose'" in page.text and "Provided on behalf of" not in page.text
+    assert "font-src 'self'; img-src https://capitalgoose.io" in page.headers["content-security-policy"]
     assert "Jane" in page.text and "Q Doe" in page.text and "150000" in page.text
     assert "value='restaurant' selected" in page.text and "<script>" not in page.text.split("<script nonce")[0]
     assert "We do not pull your credit report" in page.text
@@ -753,3 +754,25 @@ def test_uploads_are_cleaned_and_bad_pdfs_refused(sandbox_key):
     assert locked.status_code == 422 and "password" in locked.json()["detail"]
     fake = client.put(f"/v1/referrals/{ref}/documents/government_id?filename=id.pdf", content=b"%PDF-1.4\n% fake\n", headers=h)
     assert fake.status_code == 422 and "couldn't open" in fake.json()["detail"]
+
+
+def test_brand_only_for_direct_applicants_and_fonts_served(sandbox_key):
+    # a partner's embedded widget keeps the neutral look and the strict image/font policy
+    token = client.post("/v1/widget-sessions", json={}, headers={"X-API-Key": sandbox_key}).json()["token"]
+    page = client.get(f"/widget/{token}")
+    assert page.status_code == 200
+    assert "<body class=''" in page.text and "capitalgoose.io/wp-content" not in page.text
+    assert "img-src" not in page.headers["content-security-policy"]
+    f = client.get("/static/fonts/inter-latin-400-normal.woff2")
+    assert f.status_code == 200 and f.headers["content-type"] == "font/woff2" and f.content[:4] == b"wOF2"
+    assert client.get("/static/fonts/../../main.py").status_code == 404
+    assert client.get("/static/fonts/nope.woff2").status_code == 404
+
+
+def test_branded_status_email_has_tracker():
+    from app.api.brand import email_html
+    html = email_html("Under review", "Maria", ["Celtic Bank received your file."], "https://x/widget/t",
+                      "See your status", eyebrow="Update", status="lender_received")
+    assert "WHERE YOUR FILE STANDS" in html and ">Under review</span>" in html and "info@capitalgoose.io" in html
+    assert "Hi Maria," in html and "See your status" in html
+

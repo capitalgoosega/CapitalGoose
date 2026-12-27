@@ -128,11 +128,10 @@ def _send(db, referral, to, label, subject, html):
     return True
 
 
-def _wrap(first_name, paragraphs, link, link_label):
-    hi = f"<p>Hi {escape(first_name)},</p>" if first_name else "<p>Hello,</p>"
-    body = "".join(f"<p>{p}</p>" for p in paragraphs)
-    return (f"{hi}{body}<p><a href='{escape(link)}'>{escape(link_label)}</a></p>"
-            "<p>This private link is just for you. Please don't forward it.</p><p>Capital Goose</p>")
+def _wrap(first_name, paragraphs, link, link_label, heading, eyebrow=None, status=None):
+    """A branded email to a direct applicant (see app/api/brand.py). Paragraphs are already escaped HTML."""
+    from app.api.brand import email_html
+    return email_html(heading, first_name, paragraphs, link, link_label, eyebrow=eyebrow, status=status)
 
 
 def _first_name(app_row):
@@ -164,7 +163,8 @@ def on_status_change(db, referral, new_status, source):
             paras.append("This is not a loan approval or a commitment to lend from Capital Goose. The lender makes "
                          "all credit decisions." if new_status != S.FUNDED else "Thank you for using Capital Goose.")
         _send(db, referral, app_row.email, "applicant", f"Capital Goose update: {title}",
-              _wrap(_first_name(app_row), paras, status_link(db, referral), "See your status"))
+              _wrap(_first_name(app_row), paras, status_link(db, referral), "See your status", title,
+                    eyebrow="Update", status=new_status))
     except Exception as e:   # never let a notification break a status update
         db.rollback()
         log.warning("applicant status email failed for %s: %s", getattr(referral, "public_id", "?"), type(e).__name__)
@@ -221,7 +221,8 @@ def lender_message(db, referral, body, author_label, doc_type=None):
         _send(db, referral, app_row.email, "applicant", f"{lender} needs something from you",
               _wrap(_first_name(app_row), [ask, f"&ldquo;{escape(body)}&rdquo;",
                                            "Please answer or upload it on your status page so it reaches them right away."],
-                    status_link(db, referral), "Answer or upload"))
+                    status_link(db, referral), "Answer or upload", f"{lender} needs something from you",
+                    eyebrow="Action needed", status=referral.status))
     return msg
 
 
