@@ -107,6 +107,43 @@ body.cg{{max-width:none;padding:0;background:{NAVY};color:#8A9BBF;font-family:In
 @media (max-width:560px){{.cg .card{{padding:20px}}.cg .row{{flex-wrap:wrap}}.cg .row>div{{flex:1 1 140px}}}}
 """
 
+# Extra rules for the lender-facing pages (status page, portal, dashboard). Used together with CSS on <body class="cg">.
+BANK_EXTRA = f"""
+.cg button{{border:0;cursor:pointer}}.cg .cg-main.narrow button{{margin-top:4px}}
+.cg .cg-main.wide{{max-width:1000px}}.cg .cg-main.narrow{{max-width:480px}}
+.cg .cg-top .who{{display:flex;align-items:center;gap:12px;font-size:13px;font-weight:500;color:#C5D0EA}}
+.cg .cg-top button{{min-height:0;padding:8px 14px;font-size:14px;background:transparent;border:1px solid {ORANGE};color:{ORANGE}}}
+.cg .cg-top button:hover{{background:rgba(255,159,28,.08)}}
+.cg .hidden{{display:none}}
+.cg .login{{max-width:420px;margin:40px auto 0}}
+.cg strong,.cg b{{color:#F5F7FF}}.cg li{{color:#C5D0EA}}
+.cg h4{{font-family:'Space Grotesk',Inter,sans-serif;font-size:15px;color:#F5F7FF;margin:16px 0 6px}}
+.cg input,.cg select,.cg textarea{{width:100%;margin-top:4px;font-size:16px;box-sizing:border-box}}
+.cg button.p{{min-height:44px;padding:10px 16px;font-size:15px;margin:6px 6px 0 0}}
+.cg button.alt{{background:transparent;border:1px solid {ORANGE};color:{ORANGE}}}.cg button.alt:hover{{background:rgba(255,159,28,.08)}}
+.cg .card{{overflow-x:auto}}
+.cg .tiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:18px 0}}
+.cg .tile{{background:{CARD};border:1px solid #18223D;border-radius:14px;padding:14px 16px}}
+.cg .tile b{{font-family:'Space Grotesk',Inter,sans-serif;font-size:28px;display:block;color:#F5F7FF}}.cg .tile span{{font-size:12px;color:#8A9BBF}}
+.cg table{{width:100%;border-collapse:collapse;font-size:14px}}
+.cg th,.cg td{{text-align:left;padding:10px 8px;border-bottom:1px solid #18223D;color:#C5D0EA;vertical-align:top}}
+.cg thead th{{font-size:12px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:#8A9BBF}}
+.cg tr.row{{cursor:pointer}}.cg tr.row:hover{{background:#101B36}}.cg tr.warn{{background:rgba(255,159,28,.1)}}
+.cg .badge{{display:inline-block;padding:3px 10px;border-radius:999px;border:1px solid rgba(255,159,28,.45);background:rgba(255,159,28,.08);color:{ORANGE};font-size:12px;font-weight:600;text-transform:capitalize}}
+.cg .sum{{background:{CARD};border:1px solid rgba(255,159,28,.15);border-radius:16px;padding:6px 18px 16px;margin:16px 0}}
+.cg table.sum{{display:table;padding:6px 14px;border-radius:12px}}
+.cg .sum th{{width:45%;font-size:14px;font-weight:500;color:#8A9BBF;text-transform:none;letter-spacing:0}}.cg .sum td{{color:#F5F7FF;font-weight:500}}
+.cg .sum tr:last-child th,.cg .sum tr:last-child td{{border-bottom:0}}
+.cg .docs{{list-style:none;padding-left:0}}.cg .docs li{{margin:4px 0}}
+.cg .note{{background:{CARD};border:1px solid #18223D;border-radius:14px 14px 14px 4px;padding:10px 14px;margin:8px 0;font-size:14px;color:#F5F7FF;max-width:560px}}
+.cg .note.me{{margin-left:auto;background:#1A2440;border-color:#2A3757;border-radius:14px 14px 4px 14px}}
+.cg .msg small,.cg .note small{{display:block}}
+.cg .tl{{padding-left:18px}}.cg .tl li{{margin:4px 0;font-size:14px;color:#8A9BBF}}
+.cg #error{{color:#FCA5A5;margin-top:10px}}.cg code{{color:#FFB74D;font-size:16px;word-break:break-all}}
+.cg #docs{{list-style:none;padding:0}}.cg #docs li{{margin:10px 0}}
+@media (max-width:560px){{.cg .cg-top .who span{{display:none}}.cg th,.cg td{{padding:8px 6px}}}}
+"""
+
 _LOCK = ("<svg width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='#34D399' stroke-width='2' aria-hidden='true'>"
          "<rect x='5' y='11' width='14' height='10' rx='2'/><path d='M8 11V7a4 4 0 0 1 8 0v4'/></svg>")
 
