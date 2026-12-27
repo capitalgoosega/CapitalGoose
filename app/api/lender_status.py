@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy.orm import Session
 
+from app.api import brand
 from app.db.session import get_db
 from app.engine import statuses as S
 from app.engine import applicant_service as AS
@@ -32,25 +33,14 @@ _HEADERS = {
     "X-Robots-Tag": "noindex, nofollow",
     "X-Frame-Options": "DENY",
 }
-_STYLE = (
-    "body{font-family:sans-serif;max-width:560px;margin:48px auto;padding:0 16px;color:#0f172a}"
-    "button{font-size:16px;padding:10px 16px;margin:4px 4px 4px 0;border:1px solid #0f766e;"
-    "background:#0f766e;color:#fff;border-radius:8px;cursor:pointer}"
-    "button.alt{background:#fff;color:#0f766e}select{font-size:16px;padding:8px;margin:8px 0}"
-    ".muted{color:#475569}textarea{width:100%;box-sizing:border-box;font-size:16px;padding:8px}"
-    ".sum{border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px;margin:12px 0}"
-    ".sum table{border-collapse:collapse;width:100%}.sum th{text-align:left;font-weight:600;padding:4px 8px 4px 0;"
-    "vertical-align:top;width:45%;color:#334155}.sum td{padding:4px 0}.sum h4{margin:12px 0 4px}"
-    ".docs{list-style:none;padding-left:0}"
-    ".msg{border-left:3px solid #99f6e4;padding:4px 10px;margin:8px 0}.msg.me{border-color:#0f766e}.msg small{display:block;color:#64748b}"
-)
+_STYLE = brand.CSS + brand.BANK_EXTRA
 
 
-def _page(title, body_html, status_code=200):
+def _page(title, body_html, status_code=200, live=False):
     html = (
-        f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
+        f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
         f"<meta name='robots' content='noindex'><title>{escape(title)}</title><style>{_STYLE}</style></head>"
-        f"<body><h2>{escape(title)}</h2>{body_html}</body></html>"
+        f"<body class='cg'>{brand.page(f'<h2>{escape(title)}</h2>{body_html}', live=live)}</body></html>"
     )
     return HTMLResponse(html, status_code=status_code, headers=_HEADERS)
 
@@ -102,7 +92,7 @@ def show(token: str, db: Session = Depends(get_db)):
         f"<div id='live' data-url='/lender-status/{escape(token)}/version' data-v='{escape(AS.version(db, referral))}'></div>"
         f"<script>{AS.LIVE_JS}</script>"
     )
-    return _page("Capital Goose - file status", body)
+    return _page("Capital Goose - file status", body, live=True)
 
 
 def _applicant_html(db, token, referral):
