@@ -214,3 +214,36 @@ def _test_outbox():
             "<body style='font-family:system-ui;max-width:640px;margin:0 auto;padding:16px'>"
             "<h2>Test outbox</h2><p style='color:#64748b'>Test copy: these emails were NOT sent. Refreshes every 10 seconds.</p>"
             + ("".join(rows) or "<p>No emails yet.</p>") + "</body>")
+
+
+# TEST COPY ONLY: list the fill-in fields of the official SBA forms, to map pre-fill data.
+@app.get("/test-sba-fields", include_in_schema=False)
+def _test_sba_fields(form: str = "1919"):
+    import io, json, urllib.request
+    from fastapi.responses import PlainTextResponse
+    from pypdf import PdfReader
+    urls = {"1919": "https://cdn.www.sba.gov/app/uploads/2025/03/23230955/2025.02.27%20Form%201919%20-%20Updates%20%28FINAL%29_03-12-2025%20%281%29.pdf?download=1",
+            "413": "https://cdn.www.sba.gov/app/uploads/2025/02/23230710/SBAForm413.pdf?download=1"}
+    req = urllib.request.Request(urls[form], headers={"User-Agent": "Mozilla/5.0 CapitalGoose"})
+    data = urllib.request.urlopen(req, timeout=30).read()
+    r = PdfReader(io.BytesIO(data))
+    lines = [f"bytes={len(data)} pages={len(r.pages)} encrypted={r.is_encrypted} xfa={'/XFA' in (r.trailer['/Root'].get('/AcroForm') or {})}"]
+    for pi, page in enumerate(r.pages):
+        for a in page.get("/Annots") or []:
+            a = a.get_object()
+            if a.get("/Subtype") != "/Widget":
+                continue
+            name = a.get("/T"); parent = a.get("/Parent")
+            full = str(name) if name else ""
+            p = parent
+            while p is not None:
+                po = p.get_object()
+                if po.get("/T"):
+                    full = f"{po.get('/T')}.{full}" if full else str(po.get("/T"))
+                p = po.get("/Parent")
+            ft = a.get("/FT") or (parent.get_object().get("/FT") if parent else None)
+            tu = a.get("/TU") or (parent.get_object().get("/TU") if parent else None)
+            states = list((a.get("/AP") or {}).get("/N", {}).keys()) if ft == "/Btn" else ""
+            rect = [round(float(x)) for x in a.get("/Rect", [])]
+            lines.append(f"p{pi+1} {ft} | {full} | tip={tu} | {states} | {rect}")
+    return PlainTextResponse("\n".join(lines))
