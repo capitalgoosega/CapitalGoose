@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.client_ip import client_ip
+from app.api import brand
 from app.db.session import get_db
 from app.engine.consent import current_consent
 from app.engine.direct import INDUSTRIES, INDUSTRY_KEYS, is_direct
@@ -74,18 +75,24 @@ def _load(db, token):
     return (sess, partner) if partner else (None, None)
 
 
-def _html(request, inner, sess=None, status=200, title="Check what you qualify for"):
+def _html(request, inner, sess=None, status=200, title="Check what you qualify for", branded=False, live=False):
+    """branded: Capital Goose's own look (direct applicants only; partner widgets stay neutral)."""
     nonce = secrets.token_urlsafe(16)
     origin = sess.allowed_origin if sess and sess.allowed_origin else None
     csp = (
         f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+        f"{brand.csp_extra() if branded else ''}"
         f"connect-src 'self'; form-action 'none'; base-uri 'none'; "
         f"frame-ancestors {origin or chr(39) + 'none' + chr(39)}"
     )
+    css = _CSS + (brand.CSS if branded else "")
+    if branded:
+        inner = brand.page(inner, live=live, private_note=live)
+        title = f"{title} | Capital Goose"
     body = (
-        f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-        f"<meta name='robots' content='noindex'><title>{escape(title)}</title><style nonce='{nonce}'>{_CSS}</style></head>"
-        f"<body data-origin='{escape(origin or '')}'>{inner.replace('__NONCE__', nonce)}</body></html>"
+        f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<meta name='robots' content='noindex'><title>{escape(title)}</title><style nonce='{nonce}'>{css}</style></head>"
+        f"<body class='{'cg' if branded else ''}' data-origin='{escape(origin or '')}'>{inner.replace('__NONCE__', nonce)}</body></html>"
     )
     return HTMLResponse(body, status_code=status, headers={
         "Content-Security-Policy": csp, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
@@ -194,6 +201,16 @@ def _coach_js():
     return _JS_COACH.replace("__LT__", safe(lt)).replace("__PUR__", safe(pur))
 
 
+def _form_hero(partner):
+    if not is_direct(partner):
+        return ("<h2>See what you qualify for</h2>"
+                "<p class='muted'>Takes about two minutes. Checking does not affect your credit score.</p>")
+    return ("<span class='pill'>No hard credit pull</span>"
+            "<h1>See what you <em>qualify</em> for</h1>"
+            "<p class='muted'>Takes about two minutes. Checking does not affect your credit score.</p>"
+            + brand.steps_html(1))
+
+
 def _form_html(sess, partner):
     pre = json.loads(sess.prefill_json or "{}")
     g = lambda k: pre.get(k, "")   # noqa: E731
@@ -201,10 +218,9 @@ def _form_html(sess, partner):
     opts = "".join(f"<option value='{t['key']}'{' selected' if selected == t['key'] else ''}>{escape(t['label'])}</option>"
                    for t in LOAN_TYPES)
     return f"""
-{"<div class='brand'>Capital Goose</div>" if is_direct(partner) else ""}
-<h2>See what you qualify for</h2>
-<p class='muted'>Takes about two minutes. Checking does not affect your credit score.</p>
+{_form_hero(partner)}
 <form id='f'>
+<section class='card'>
 <h3>About you</h3>
 <div class='row'><div>{_field('first_name','First name',g('first_name'))}</div><div>{_field('last_name','Last name',g('last_name'))}</div></div>
 {_field('email','Email',g('email'),'email')}
@@ -213,6 +229,8 @@ def _form_html(sess, partner):
 {_field('street','Home street address')}
 <div class='row'><div>{_field('city','City')}</div><div>{_field('addr_state','State','', 'text','maxlength=2')}</div><div>{_field('zip','ZIP','', 'text','maxlength=10')}</div></div>
 {_band_field()}
+</section>
+<section class='card'>
 <h3>Your business</h3>
 {_field('legal_name','Business legal name',g('legal_name'))}
 {_industry_field(g('industry') if g('industry') in INDUSTRY_KEYS else '')}
@@ -220,13 +238,19 @@ def _form_html(sess, partner):
 <div class='row'><div>{_field('revenue','Annual revenue ($)',g('annual_revenue'),'number','min=0')}</div><div>{_field('noi','Annual net operating income ($)','', 'number')}</div></div>
 <p class='muted'>Net operating income is your yearly profit before loan payments and taxes. Debt payments are what you pay each year on existing business loans.</p>
 {_field('debt','Annual existing debt payments ($)','', 'number','min=0')}
+</section>
+<section class='card'>
 <h3>What you need</h3>
 <div class='row'><div>{_field('amount','Amount requested ($)',g('loan_amount'),'number','min=1')}</div>
 <div><label>Type<select name='loan_type' id='loan_type'>{opts}</select></label></div></div>
 {_coach_block(selected)}
+</section>
+<section class='card'>
+<h3>Your consent</h3>
 <div class='consent'>{''.join('<p>' + escape(part) + '</p>' for part in current_consent()[1].split(chr(10) * 2))}</div>
 <div class='chk'><input type='checkbox' name='consent' id='consent' required><label for='consent'>I have read and agree to the above.</label></div>
 {_field('signer_name','Type your full name as your signature')}
+</section>
 <div class='err' id='err' role='alert'></div>
 <button id='go' type='submit'>Check what I qualify for</button>
 <p class='muted'>{"Capital Goose matches your business with lenders. We may receive a referral fee if a loan is made." if is_direct(partner) else "Provided on behalf of " + escape(partner.name) + " by Capital Goose."}</p>
@@ -282,15 +306,20 @@ def _next_steps_html(db, referral, partner, lender):
     summary = document_summary(db, referral)
     have = {d["doc_type"] for d in summary["documents"]}
     rows = "".join(
-        f"<div class='doc'><span>{escape(DOC_TYPES[t])}{_hint(t)}</span>"
-        + ("<span class='done'>Uploaded</span>" if t in have else f"<input type='file' data-doc='{t}' accept='application/pdf,image/png,image/jpeg'>")
+        f"<div class='doc{' have' if t in have else ''}'><span>{escape(DOC_TYPES[t])}{_hint(t)}</span>"
+        + ("<span class='done'>&#10003; Uploaded</span>" if t in have else f"<input type='file' data-doc='{t}' accept='application/pdf,image/png,image/jpeg'>")
         + "</div>"
         for t in summary["required"]
     )
+    n_req = len(summary["required"])
+    n_have = sum(1 for t in summary["required"] if t in have)
+    pct = int(100 * n_have / n_req) if n_req else 100
     ready = not summary["missing"]
     btn = ("<button id='send' type='button'>Send my file to " + escape(lender) + "</button>") if ready else \
           "<p class='muted'>Upload all documents above to continue.</p>"
-    return (f"<h3>Next: upload your documents</h3><p class='muted'>PDF, PNG or JPEG, up to 15 MB each. Your files are encrypted "
+    return (f"<div class='docs-head'><h3>Next: upload your documents</h3><b>{n_have} of {n_req}</b></div>"
+            f"<div class='bar' aria-hidden='true'><i class='w{10 * round(pct / 10)}'></i></div>"
+            "<p class='muted'>PDF, PNG or JPEG, up to 15 MB each. Your files are encrypted "
             f"and shared only with {escape(lender)}. This is not a loan approval or a commitment to lend.</p>{rows}"
             f"<div class='err' id='derr' role='alert'></div>{btn}<script nonce='__NONCE__'>{_JS_DOCS}</script>")
 
@@ -395,9 +424,13 @@ def _tracker_html(db, referral):
     title, text = AS.label_for(referral.status, referral.lender_name)
     good = referral.status in (S.APPROVED, S.CLOSING, S.FUNDED)
     box = "ok" if good or referral.status in (S.SUBMITTED, S.LENDER_RECEIVED) else "no"
-    inner = (f"<div class='{box}'><h2>{escape(title)}</h2><p>{escape(text)}</p>"
+    app_row = AS._application(db, referral)
+    amount = getattr(app_row, "loan_amount", None)
+    eyebrow = " &middot; ".join(x for x in (escape(referral.business_name or ""), f"${int(amount):,}" if amount else "") if x)
+    inner = (f"<div class='{box}'>" + (f"<div class='eyebrow'>{eyebrow}</div>" if eyebrow else "")
+             + f"<h2>{escape(title)}</h2><p>{escape(text)}</p>"
              + ("" if referral.status in S.TERMINAL else "<p class='muted'>We email you whenever this changes.</p>")
-             + "</div>")
+             + "</div>" + brand.track_html(referral.status))
     parts = []
 
     reqs = AS.open_requests(db, referral)
@@ -427,7 +460,7 @@ def _tracker_html(db, referral):
             f"{escape('You' if m.author == 'applicant' else (m.author_label if m.author == 'capital_goose' else (referral.lender_name or 'Lender')))}"
             f" &middot; {escape(_fmt_date(m.created_at))}</small>{escape(m.body)}</div>" for m in msgs)
         box_html = ("<textarea id='mbody' rows='3' maxlength='1000' placeholder='Write to the lender'></textarea>"
-                    "<div class='err' id='merr' role='alert'></div><button id='msend' type='button'>Send message</button>"
+                    "<div class='err' id='merr' role='alert'></div><button id='msend' class='btn2' type='button'>Send message</button>"
                     ) if AS.can_message(db, referral) else ""
         parts.append(f"<h3>Messages with {escape(referral.lender_name or 'the lender')}</h3>"
                      f"{thread or '<p class=muted>No messages yet.</p>'}{box_html}")
@@ -448,7 +481,7 @@ def _result_html(db, referral, partner):
             lo = f"${rng['min']:,}" if rng.get("min") else "any amount"
             hi = f"${rng['max']:,}" if rng.get("max") else "no stated maximum"
             rng_txt = f"<p>Typical range this lender funds: {escape(lo)} to {escape(hi)}.</p>"
-        inner = (f"<div class='ok'><h2>You may qualify</h2><p>Based on what you told us, <strong>{escape(pre['lender'])}</strong> "
+        inner = (f"<div class='ok'><span class='pill'>Matched</span><h2>You may qualify</h2><p>Based on what you told us, <strong>{escape(pre['lender'])}</strong> "
                  f"looks like a good fit.</p>{rng_txt}<ul>{reasons}</ul></div>")
         nxt = _accounting_html(db, referral) + _next_steps_html(db, referral, partner, pre["lender"])
     else:
@@ -462,7 +495,8 @@ def _result_html(db, referral, partner):
         elif pre["matched"] and referral.status == S.PREQUALIFIED:
             nxt += ("<p class='muted'>We emailed you a private link to this page, so you can come back any time to "
                     "finish uploading and follow your file.</p>" + _timeline_html(db, referral))
-        inner = "<div class='brand'>Capital Goose</div>" + inner
+        if referral.status == S.PREQUALIFIED:
+            inner = brand.steps_html(2) + inner
         nxt += _live_html(db, referral)
     return (f"{inner}{nxt}<div id='res' data-ref='{escape(referral.public_id)}' data-status='{escape(referral.status)}' "
             f"data-matched='{'true' if pre['matched'] else 'false'}'></div><script nonce='__NONCE__'>{_JS_RESULT}</script>")
@@ -502,8 +536,10 @@ def show(token: str, request: Request, db: Session = Depends(get_db)):
     if sess.referral_id:
         referral = db.query(Referral).filter(Referral.id == sess.referral_id).first()
         referral = AS.latest(db, referral)   # after a next-lender send, show the newest file
-        return _html(request, _result_html(db, referral, partner), sess)
-    return _html(request, _form_html(sess, partner), sess)
+        live = referral.status not in (S.RECEIVED, S.PREQUALIFIED, S.NO_MATCH)
+        return _html(request, _result_html(db, referral, partner), sess, branded=is_direct(partner), live=live,
+                     title="Your file" if live else "Your result")
+    return _html(request, _form_html(sess, partner), sess, branded=is_direct(partner))
 
 
 @router.post("/{token}/submit", tags=["widget"])
@@ -571,20 +607,24 @@ def _email_result(body, to, first_name, token):
     base = os.environ.get("APP_BASE_URL", "https://capitalgoose-production.up.railway.app").rstrip("/")
     link = f"{base}/widget/{token}"
     pre = body["prequalification"]
-    hi = f"Hi {escape(first_name)},"
     if pre["matched"]:
         subject = "Your Capital Goose result: you may qualify"
-        html = (f"<p>{hi}</p><p>Based on what you told us, <strong>{escape(pre['lender'])}</strong> looks like a good fit "
-                f"for your business.</p><p>Your next step is to upload a few documents so we can send your file to them:</p>"
-                f"<p><a href='{escape(link)}'>Continue your application</a></p>"
-                "<p>Keep this email: the same link shows your file's status as the lender works on it. "
-                "It's private to you, so please don't forward it.</p>"
-                "<p>This is not a loan approval or a commitment to lend.</p><p>Capital Goose</p>")
+        html = brand.email_html(
+            "You may qualify", first_name,
+            [f"Based on what you told us, <strong>{escape(pre['lender'])}</strong> looks like a good fit for your business.",
+             "Your next step is to upload a few documents so we can send your file to them.",
+             "Keep this email: the same link shows your file's status as the lender works on it.",
+             "This is not a loan approval or a commitment to lend."],
+            link, "Continue your application", eyebrow="Matched")
     else:
         subject = "Your Capital Goose result"
         reasons = "".join(f"<li>{escape(b['message'])}</li>" for b in pre["blockers"])
-        html = (f"<p>{hi}</p><p>We couldn't match you with a lender right now. The main reasons:</p><ul>{reasons}</ul>"
-                "<p>Your situation may change, and you're welcome to check again at capitalgoose.io.</p><p>Capital Goose</p>")
+        html = brand.email_html(
+            "We couldn't match you right now", first_name,
+            [f"The main reasons:<ul style='margin:8px 0 0;padding-left:20px'>{reasons}</ul>",
+             "Your situation may change, and you're welcome to check again at "
+             "<a href='https://capitalgoose.io' style='color:#B35F00'>capitalgoose.io</a>."],
+            None, None, private=False)
     send_email(to, subject, html, html=True)
 
 
