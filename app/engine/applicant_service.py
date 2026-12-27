@@ -417,7 +417,11 @@ LIVE_JS = """
   function tick(){
     var wait=(Date.now()-started>3600000)?120000:15000;
     if(document.visibilityState!=='visible'){setTimeout(tick,wait);return;}
-    fetch(url,{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(j){
+    fetch(url,{cache:'no-store'}).then(function(r){
+      if(r.status===401||r.status===403||r.status===404||r.status===410)return 'stop';
+      if(r.status===429){wait=300000;return null;}
+      return r.ok?r.json():null;}).then(function(j){
+      if(j==='stop')return;
       if(j&&j.v&&j.v!==v){ if(busy()){var n=document.getElementById('livenote');if(n)n.textContent='This file was just updated. It will refresh when you finish.';setTimeout(tick,5000);return;}
         location.reload(); return; }
       setTimeout(tick,wait);

@@ -301,7 +301,7 @@ _JS = """
   function typing(){var a=document.activeElement;if(a&&(a.tagName==='TEXTAREA'||a.tagName==='INPUT'||a.tagName==='SELECT'))return true;
     var t=$('detail').querySelectorAll('textarea');for(var i=0;i<t.length;i++){if(t[i].value.trim())return true;}return false;}
   function watch(ref,v){liveRef=ref;liveV=v;if(liveTimer)clearTimeout(liveTimer);
-    liveTimer=setTimeout(function poll(){if(liveRef!==ref)return;
+    liveTimer=setTimeout(function poll(){if(liveRef!==ref||!tok)return;
       if(document.visibilityState!=='visible'||typing()){liveTimer=setTimeout(poll,15000);return;}
       api('/bank/api/files/'+encodeURIComponent(ref)).then(function(d){if(liveRef!==ref)return;
         if(d.version!==liveV){openFile(ref);}else{liveTimer=setTimeout(poll,15000);}})

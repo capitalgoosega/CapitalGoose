@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from app.core.client_ip import client_ip
 from app.db.session import get_db
 from app.engine.consent import current_consent
 from app.engine.direct import INDUSTRIES, INDUSTRY_KEYS, is_direct
@@ -28,7 +29,7 @@ from app.engine.credit_bands import BAND_LABELS
 from app.engine import cashflow as CF
 from app.engine.loan_types import LOAN_TYPES, PURPOSES, get_type
 from app.engine.credit_provider import ProviderNotConfigured, uses_self_reported
-from app.engine.documents import DOC_FORM_LINKS, DOC_HINTS, DOC_TYPES, check_upload
+from app.engine.documents import DOC_FORM_LINKS, DOC_HINTS, DOC_TYPES, check_and_clean
 from app.engine.handoff_service import HandoffError, document_summary, handoff, store_document
 from app.models.application import Application
 from app.models.partner import Partner, Referral, ReferralCashflow, WidgetSession
@@ -63,9 +64,6 @@ button[disabled]{opacity:.6}.err{color:#b91c1c;font-size:14px;margin-top:10px}.m
 """
 
 
-def _client_ip(request: Request):
-    fwd = request.headers.get("x-forwarded-for")
-    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else None)
 
 
 def _load(db, token):
@@ -496,7 +494,7 @@ def embed_js():
 
 @router.get("/{token}", response_class=HTMLResponse, tags=["widget"])
 def show(token: str, request: Request, db: Session = Depends(get_db)):
-    if not _limiter.allow(_client_ip(request)):
+    if not _limiter.allow(client_ip(request)):
         return _html(request, "<p>Too many requests. Please wait a minute.</p>", status=429)
     sess, partner = _load(db, token)
     if not sess:
@@ -510,7 +508,7 @@ def show(token: str, request: Request, db: Session = Depends(get_db)):
 
 @router.post("/{token}/submit", tags=["widget"])
 async def submit(token: str, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
-    if not _limiter.allow(_client_ip(request)):
+    if not _limiter.allow(client_ip(request)):
         return JSONResponse({"detail": "Too many requests. Please wait a minute."}, status_code=429)
     sess, partner = _load(db, token)
     if not sess:
@@ -534,7 +532,7 @@ async def submit(token: str, request: Request, background: BackgroundTasks, db: 
             "signer_name": str(body.get("signer_name") or ""),
             "consent_version": current_consent()[0],        # OUR wording and version, not the browser's
             "captured_at": datetime.now(timezone.utc).isoformat(),
-            "ip_address": _client_ip(request),
+            "ip_address": client_ip(request),
         },
     }
     try:
@@ -545,7 +543,7 @@ async def submit(token: str, request: Request, background: BackgroundTasks, db: 
         ]}, status_code=422)
 
     try:
-        referral, _ = create_referral(db, partner, payload, idempotency_key=f"widget:{sess.id}", partner_ip=_client_ip(request))
+        referral, _ = create_referral(db, partner, payload, idempotency_key=f"widget:{sess.id}", partner_ip=client_ip(request))
     except ValueError as e:
         return JSONResponse({"detail": str(e)}, status_code=422)
     except (EngineUnavailable, ProviderNotConfigured):
@@ -592,7 +590,7 @@ def _email_result(body, to, first_name, token):
 
 def _active_session(db, token, request):
     """Returns (sess, partner, referral, error_response)."""
-    if not _limiter.allow(_client_ip(request)):
+    if not _limiter.allow(client_ip(request)):
         return None, None, None, JSONResponse({"detail": "Too many requests. Please wait a minute."}, status_code=429)
     sess, partner = _load(db, token)
     if not sess or not sess.referral_id:
@@ -615,7 +613,7 @@ async def upload(token: str, doc_type: str, filename: str, request: Request, db:
     if declared and declared.isdigit() and int(declared) > 15 * 1024 * 1024:
         return JSONResponse({"detail": "File is larger than 15 MB"}, status_code=413)
     data = await request.body()
-    content_type, status, msg = check_upload(data)
+    data, content_type, status, msg = check_and_clean(data)
     if status:
         return JSONResponse({"detail": msg}, status_code=status)
     try:
@@ -666,7 +664,7 @@ async def next_lender(token: str, request: Request, db: Session = Depends(get_db
     if body.get("consent_accepted") is not True:
         return JSONResponse({"detail": "Please check the box to agree first."}, status_code=422)
     try:
-        AS.rematch(db, referral, str(body.get("lender") or ""), signer_ip=_client_ip(request))
+        AS.rematch(db, referral, str(body.get("lender") or ""), signer_ip=client_ip(request))
     except ValueError as e:
         return JSONResponse({"detail": str(e)}, status_code=422)
     except PermissionError as e:

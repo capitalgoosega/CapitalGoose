@@ -14,10 +14,11 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.client_ip import client_ip
 from app.db.session import get_db
 from app.engine.credit_provider import ProviderNotConfigured
 from app.engine.ratelimit import SlidingWindowLimiter
-from app.engine.documents import DOC_TYPES, MAX_BYTES, check_upload
+from app.engine.documents import DOC_TYPES, MAX_BYTES, check_and_clean
 from app.engine.handoff_service import HandoffError, document_summary, handoff, store_document
 from app.engine.referral_service import EngineUnavailable, create_referral, serialize_referral
 from app.engine import statuses as S
@@ -48,11 +49,6 @@ def require_partner(x_api_key: str = Header(None), db: Session = Depends(get_db)
     return partner
 
 
-def _client_ip(request: Request):
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else None
 
 
 @router.post("/referrals", status_code=201, tags=["partner-api"])
@@ -71,7 +67,7 @@ def submit_referral(
             raise HTTPException(status_code=422, detail=f"consent.consent_version must be '{version}'. Show the applicant the wording from GET /v1/consent.")
     try:
         referral, created = create_referral(
-            db, partner, payload, idempotency_key=idempotency_key, partner_ip=_client_ip(request)
+            db, partner, payload, idempotency_key=idempotency_key, partner_ip=client_ip(request)
         )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -154,7 +150,7 @@ async def upload_document(
     if declared and declared.isdigit() and int(declared) > MAX_BYTES:
         raise HTTPException(status_code=413, detail="File is larger than 15 MB")
     data = await request.body()
-    content_type, err_status, err_msg = check_upload(data)
+    data, content_type, err_status, err_msg = check_and_clean(data)
     if err_status:
         raise HTTPException(status_code=err_status, detail=err_msg)
     try:

@@ -13,3 +13,5 @@ cryptography
 psycopg[binary]
 alembic
 redis
+pypdf>=5.0,<7
+pillow>=10.4

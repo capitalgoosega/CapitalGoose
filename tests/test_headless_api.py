@@ -136,7 +136,17 @@ def test_revoked_key_stops_working():
 # ---- documents, handoff, lender status link ----------------------------------
 import re  # noqa: E402
 
-PDF = b"%PDF-1.4\n% test file\n"
+def _real_pdf():
+    import io
+    from pypdf import PdfWriter
+    w = PdfWriter()
+    w.add_blank_page(612, 792)
+    b = io.BytesIO()
+    w.write(b)
+    return b.getvalue()
+
+
+PDF = _real_pdf()   # uploads are opened and re-saved now, so the test file must be a real PDF
 
 
 def _prequalified(key):
@@ -669,3 +679,77 @@ def test_first_nudge_email_wording(monkeypatch):
     assert "yesterday" in sent[0][2] and "waiting to hear that it arrived" in sent[0][2]
     send_lender_reminder_email("bank@example.com", "Celtic Bank", "ref_x", "https://x/lender-status/t", 2)
     assert "2 week(s) ago" in sent[1][2]
+
+
+# ---- request limits and upload cleaning ---------------------------------------
+def _pdf_with(js=False, attach=False, password=None):
+    import io
+    from pypdf import PdfWriter
+    w = PdfWriter()
+    w.add_blank_page(612, 792)
+    if js:
+        w.add_js("app.alert('x');")
+    if attach:
+        w.add_attachment("payload.exe", b"MZPAYLOAD" * 20)
+    if password:
+        w.encrypt(user_password=password, owner_password="o")
+    b = io.BytesIO()
+    w.write(b)
+    return b.getvalue()
+
+
+def test_client_ip_prefers_railway_real_ip():
+    from starlette.requests import Request
+    from app.core.client_ip import client_ip
+    req = lambda h: Request({"type": "http", "headers": [(k.encode(), v.encode()) for k, v in h.items()], "client": ("10.0.0.9", 1)})
+    assert client_ip(req({"x-real-ip": "203.0.113.5", "x-forwarded-for": "1.1.1.1"})) == "203.0.113.5"
+    assert client_ip(req({"x-forwarded-for": "198.51.100.7, 10.0.0.1"})) == "198.51.100.7"
+    assert client_ip(req({})) == "10.0.0.9"
+
+
+def test_bank_login_is_rate_limited_per_address():
+    ip = {"X-Real-IP": "203.0.113.10"}
+    body = {"email": "nobody@example.com", "password": "wrong-password-123"}
+    codes = [client.post("/bank-portal/login", json=body, headers=ip).status_code for _ in range(12)]
+    assert codes[:10] == [401] * 10 and codes[10] == 429
+    # another visitor is unaffected
+    assert client.post("/bank-portal/login", json=body, headers={"X-Real-IP": "203.0.113.11"}).status_code == 401
+
+
+def test_guessing_the_admin_key_gets_blocked():
+    ip = {"X-Real-IP": "203.0.113.20"}
+    codes = [client.get("/admin/referrals", headers={**ip, "X-Admin-Key": f"guess-{i}"}).status_code for i in range(21)]
+    assert codes[:20] == [401] * 20 and codes[20] == 429
+    # blocked even with the right key, for the rest of the window
+    assert client.get("/admin/referrals", headers={**ip, **ADMIN}).status_code == 429
+    assert client.get("/admin/referrals", headers={"X-Real-IP": "203.0.113.21", **ADMIN}).status_code == 200
+
+
+def test_guessing_links_gets_blocked_and_headers_are_set():
+    ip = {"X-Real-IP": "203.0.113.30"}
+    codes = [client.get(f"/lender-status/guess{i}", headers=ip).status_code for i in range(31)]
+    assert codes[:30] == [404] * 30 and codes[30] == 429
+    assert client.get("/checkin/another-guess", headers=ip).status_code == 429   # same address, other link type
+    r = client.get("/lender-status/fresh", headers={"X-Real-IP": "203.0.113.31"})
+    assert r.status_code == 404
+    assert r.headers["x-content-type-options"] == "nosniff" and r.headers["referrer-policy"] in ("no-referrer", "same-origin")
+
+
+def test_uploads_are_cleaned_and_bad_pdfs_refused(sandbox_key):
+    from app.db.session import SessionLocal
+    from app.models.document_blob import DocumentBlob
+    from app.services.crypto_service import decrypt_bytes
+    h = {"X-API-Key": sandbox_key}
+    ref = _prequalified(sandbox_key)
+    up = client.put(f"/v1/referrals/{ref}/documents/bank_statement?filename=s.pdf", content=_pdf_with(js=True, attach=True), headers=h)
+    assert up.status_code == 201, up.text
+    db = SessionLocal()
+    try:
+        stored = decrypt_bytes(db.query(DocumentBlob).filter(DocumentBlob.id == up.json()["document_id"]).one().content)
+    finally:
+        db.close()
+    assert stored.startswith(b"%PDF") and b"/JavaScript" not in stored and b"MZPAYLOAD" not in stored
+    locked = client.put(f"/v1/referrals/{ref}/documents/government_id?filename=id.pdf", content=_pdf_with(password="pw"), headers=h)
+    assert locked.status_code == 422 and "password" in locked.json()["detail"]
+    fake = client.put(f"/v1/referrals/{ref}/documents/government_id?filename=id.pdf", content=b"%PDF-1.4\n% fake\n", headers=h)
+    assert fake.status_code == 422 and "couldn't open" in fake.json()["detail"]
