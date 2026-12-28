@@ -776,3 +776,142 @@ def test_branded_status_email_has_tracker():
     assert "WHERE YOUR FILE STANDS" in html and ">Under review</span>" in html and "info@capitalgoose.io" in html
     assert "Hi Maria," in html and "See your status" in html
 
+
+
+def test_unfinished_documents_reminders(monkeypatch):
+    _go_live(monkeypatch)
+    emails = []
+    monkeypatch.setattr("app.services.email_service.send_email", lambda *a, **k: emails.append(a))
+    url = client.post("/apply/start?name=Rae%20Lin&email=rae@example.com&business_type=Restaurant",
+                      headers={"Accept": "application/json"}).json()["url"]
+    body = _widget_body()
+    body["business"]["industry"] = "restaurant"
+    body["applicant"]["email"] = "rae@example.com"
+    body["applicant"]["credit_band"] = "720_plus"
+    assert client.post(f"{url}/submit", json=body).status_code == 200
+    assert client.put(f"{url}/documents/bank_statement?filename=s.pdf", content=PDF).status_code == 201
+    emails.clear()
+
+    from app.db.session import SessionLocal
+    from app.engine.followup_service import run_doc_reminders
+    from app.models.partner import Referral
+    db = SessionLocal()
+    try:
+        ref = db.query(Referral).order_by(Referral.id.desc()).first()
+        assert ref.status == "prequalified"
+        created = ref.created_at if ref.created_at.tzinfo else ref.created_at.replace(tzinfo=timezone.utc)
+        rae = lambda: [e for e in emails if e[0] == "rae@example.com"]
+        run_doc_reminders(db, now=created + timedelta(hours=2))
+        assert rae() == []
+        run_doc_reminders(db, now=created + timedelta(hours=26))
+        run_doc_reminders(db, now=created + timedelta(hours=27))                     # at most once
+        assert len(rae()) == 1
+        to, subject, html = rae()[-1]
+        assert subject.startswith("1 of ") and "Finish my documents" in html and "/widget/" in html
+        assert "last reminder" not in html and "SBA forms come pre-filled" in html
+        run_doc_reminders(db, now=created + timedelta(days=3, hours=1))
+        assert len(rae()) == 2 and "This is our last reminder" in rae()[-1][2]
+        run_doc_reminders(db, now=created + timedelta(days=5))
+        assert len(rae()) == 2
+    finally:
+        db.close()
+
+
+def _fake_form(text_names, box_names):
+    """A tiny fillable PDF with the given text fields and checkboxes (stands in for the SBA forms)."""
+    import io
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject, TextStringObject
+    w = PdfWriter()
+    page = w.add_blank_page(612, 792)
+    fields = ArrayObject()
+    for i, n in enumerate(list(text_names) + list(box_names)):
+        is_box = n in box_names
+        d = DictionaryObject({
+            NameObject("/Type"): NameObject("/Annot"), NameObject("/Subtype"): NameObject("/Widget"),
+            NameObject("/FT"): NameObject("/Btn" if is_box else "/Tx"), NameObject("/T"): TextStringObject(n),
+            NameObject("/Rect"): ArrayObject([NumberObject(20), NumberObject(700 - 20 * i), NumberObject(300), NumberObject(715 - 20 * i)]),
+            NameObject("/P"): page.indirect_reference,
+        })
+        if is_box:
+            d[NameObject("/V")] = NameObject("/Off")
+            d[NameObject("/AS")] = NameObject("/Off")
+        fields.append(w._add_object(d))
+    page[NameObject("/Annots")] = fields
+    w._root_object[NameObject("/AcroForm")] = DictionaryObject({NameObject("/Fields"): fields})
+    b = io.BytesIO()
+    w.write(b)
+    return b.getvalue()
+
+
+def test_sba_form_values_only_use_what_the_applicant_gave():
+    from app.engine.sba_forms import values_for
+    data = {"name": "Rae Lin", "email": "rae@example.com", "phone": "(404) 555-0100", "street": "1 Main St",
+            "city": "Atlanta", "state": "GA", "zip": "30308", "business_name": "Lin Bakery LLC",
+            "years_in_business": 6, "loan_amount": 150000, "loan_type": "working_capital"}
+    t, boxes = values_for("sba_form_1919", data)
+    assert t["applicantname"] == "Lin Bakery LLC" and t["ownHome1"] == "1 Main St, Atlanta, GA 30308"
+    assert t["busphone"] == "404-555-0100" and t["capitalAmt"] == "150,000" and ("llc", "/On") in boxes
+    assert not any(k.startswith(("q", "race", "eth", "stat", "ownTin", "ownPerc", "sig", "rep" "Sig")) for k in t)
+    t, boxes = values_for("personal_financial_statement", {**data, "loan_type": "sba_7a"})
+    assert t["City, State, & Zip Code"] == "Atlanta, GA 30308" and t["Print Name"] == "Rae Lin"
+    assert ("7(a) loan/04 loan/Surety Bonds", "/Yes") in boxes and "Social Security No" not in t
+    t, boxes = values_for("sba_form_1919", {"name": "A B", "business_name": "AB Holdings", "loan_type": "sba_7a"})
+    assert boxes == [] and "capitalAmt" not in t                  # no guessing an entity type or purpose
+
+
+def test_prefilled_sba_form_download(monkeypatch):
+    import io
+    from pypdf import PdfReader
+    from app.engine import sba_forms
+    _go_live(monkeypatch)
+    monkeypatch.setattr("app.services.email_service.send_email", lambda *a, **k: None)
+    blank = _fake_form(["applicantname", "pocEmail", "ownHome1", "busphone", "capitalAmt"], ["llc", "workCap"])
+    monkeypatch.setattr(sba_forms, "_blank", lambda doc_type: blank)
+    url = client.post("/apply/start?name=Rae%20Lin&email=rae2@example.com&business_type=Restaurant",
+                      headers={"Accept": "application/json"}).json()["url"]
+    body = _widget_body()
+    body["business"].update(industry="restaurant", legal_name="Lin Bakery LLC")
+    body["applicant"].update(email="rae2@example.com", credit_band="720_plus", phone="404-555-0100")
+    body["applicant"]["address"].update(street="1 Main St", city="Atlanta", state="GA", zip="30308")
+    body["loan"].update(type="working_capital", amount=150000)
+    assert client.post(f"{url}/submit", json=body).status_code == 200
+    page = client.get(url).text
+    path = url.split("testserver")[-1] if "testserver" in url else url
+    if "sba_form_1919" in page:
+        assert f"{path}/forms/sba_form_1919.pdf" in page and "__FORMS__" not in page
+    r = client.get(f"{url}/forms/sba_form_1919.pdf")
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
+    assert "attachment" in r.headers["content-disposition"]
+    f = {k: v.get("/V") for k, v in PdfReader(io.BytesIO(r.content)).get_fields().items()}
+    assert f["applicantname"] == "Lin Bakery LLC" and f["pocEmail"] == "rae2@example.com"
+    assert f["ownHome1"] == "1 Main St, Atlanta, GA 30308" and f["busphone"] == "404-555-0100"
+    assert f["llc"] == "/On" and f["capitalAmt"] == "150,000"
+    # the stored address is encrypted, not readable in the database
+    from app.db.session import SessionLocal
+    from app.models.application import Application
+    db = SessionLocal()
+    try:
+        row = db.query(Application).filter(Application.email == "rae2@example.com").one()
+        assert row.contact_enc and "Main St" not in row.contact_enc
+    finally:
+        db.close()
+    assert client.get(f"{url}/forms/bank_statement.pdf").status_code == 404
+    assert client.get("/widget/not-a-token/forms/sba_form_1919.pdf").status_code == 404
+
+    def down(doc_type):
+        raise sba_forms.FormUnavailable(doc_type)
+    monkeypatch.setattr(sba_forms, "_blank", down)
+    r = client.get(f"{url}/forms/personal_financial_statement.pdf", follow_redirects=False)
+    assert r.status_code == 302 and "sba.gov" in r.headers["location"]
+
+
+def test_application_form_supports_browser_autofill(monkeypatch):
+    _go_live(monkeypatch)
+    url = client.post("/apply/start?name=Ann%20Bo&email=ann@example.com", headers={"Accept": "application/json"}).json()["url"]
+    page = client.get(url).text
+    for name, token in [("first_name", "given-name"), ("last_name", "family-name"), ("email", "email"),
+                        ("phone", "tel"), ("dob", "bday"), ("street", "address-line1"), ("city", "address-level2"),
+                        ("addr_state", "address-level1"), ("zip", "postal-code"), ("legal_name", "organization")]:
+        assert re.search(rf"name='{name}'[^>]*autocomplete='{token}'", page), name
+    assert re.search(r"name='revenue'[^>]*autocomplete='off'", page)      # business numbers never autofilled

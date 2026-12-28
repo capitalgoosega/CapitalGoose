@@ -4,6 +4,8 @@ When to nudge. Pure functions, no database.
 Lender: a nudge one business day after submission if they haven't confirmed they received the file,
 then a weekly status reminder while the file is still open (up to 8 weeks).
 Borrower: a check-in at 30, 60 and 90 days after submission.
+Unfinished documents: a reminder one day after the match and again on day three, while the file
+hasn't been sent yet (direct applicants only).
 
 Only the CURRENT window is ever sent. If the app was down for a month, we do
 not send a burst of old reminders when it comes back.
@@ -64,3 +66,20 @@ def due_followups(now, submitted_at, status, sent_kinds):
         if start <= now < start + timedelta(days=BORROWER_GRACE_DAYS) and borrower_kind(d) not in sent:
             due.append(borrower_kind(d))
     return due
+
+
+# (kind, starts this many days after the match, window ends this many days after the match)
+DOC_REMINDERS = (("docs_d1", 1, 3), ("docs_d3", 3, 7))
+
+
+def due_doc_reminder(now, matched_at, status, sent_kinds):
+    """The unfinished-documents reminder to send now, if any. Only the current window; never a backlog."""
+    if matched_at is None or status != S.PREQUALIFIED:
+        return None
+    age_days = (now - matched_at).total_seconds() / 86400
+    sent = set(sent_kinds)
+    for kind, start, end in DOC_REMINDERS:
+        if start <= age_days < end and kind not in sent:
+            return kind
+    return None
+

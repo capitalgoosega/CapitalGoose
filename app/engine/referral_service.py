@@ -5,6 +5,7 @@ prequalify, route to a single best-fit lender, and track status.
 import json
 from datetime import datetime, timezone
 
+from app.engine.applicant_contact import seal_contact
 from app.engine import statuses as S
 from app.engine.credit_provider import PullRequest, get_provider
 from app.engine.loan_range import likely_range
@@ -119,6 +120,7 @@ def create_referral(db, partner, payload, idempotency_key=None, partner_ip=None)
         loan_amount=loan.amount,
         loan_type=loan.type,
         status="received",
+        contact_enc=seal_contact({**applicant.address.model_dump(), "phone": applicant.phone}),
     )
     db.add(application)
     db.flush()

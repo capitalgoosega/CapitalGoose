@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.core.client_ip import client_ip
 from app.api import brand
+from app.engine import sba_forms
 from app.db.session import get_db
 from app.engine.consent import current_consent
 from app.engine.direct import INDUSTRIES, INDUSTRY_KEYS, is_direct
@@ -146,8 +147,14 @@ _JS_RESULT = """
 """
 
 
+# What each box is, so Chrome, Safari and phones can fill it from the person's saved details.
+_AUTOFILL = {'first_name': 'given-name', 'last_name': 'family-name', 'email': 'email', 'dob': 'bday', 'street': 'address-line1', 'city': 'address-level2', 'addr_state': 'address-level1', 'zip': 'postal-code', 'legal_name': 'organization', 'signer_name': 'name', 'phone': 'tel'}
+
+
 def _field(name, label, value="", type_="text", extra=""):
-    return (f"<label>{escape(label)}<input name='{name}' type='{type_}' value='{escape(value)}' {extra} required></label>")
+    ac = _AUTOFILL.get(name, "off")
+    return (f"<label>{escape(label)}<input name='{name}' type='{type_}' value='{escape(value)}' "
+            f"autocomplete='{ac}' {extra} required></label>")
 
 
 def _band_field():
@@ -224,7 +231,7 @@ def _form_html(sess, partner):
 <h3>About you</h3>
 <div class='row'><div>{_field('first_name','First name',g('first_name'))}</div><div>{_field('last_name','Last name',g('last_name'))}</div></div>
 {_field('email','Email',g('email'),'email')}
-<label>Phone (optional)<input name='phone' type='tel'></label>
+<label>Phone (optional)<input name='phone' type='tel' autocomplete='tel'></label>
 {_field('dob','Date of birth','', 'date')}
 {_field('street','Home street address')}
 <div class='row'><div>{_field('city','City')}</div><div>{_field('addr_state','State','', 'text','maxlength=2')}</div><div>{_field('zip','ZIP','', 'text','maxlength=10')}</div></div>
@@ -293,7 +300,13 @@ def _hint(doc_type):
     if not hint:
         return ""
     link = DOC_FORM_LINKS.get(doc_type)
-    form = (f" <a href='{escape(link)}' target='_blank' rel='noopener noreferrer'>Get the form</a>" if link else "")
+    if doc_type in sba_forms.FORMS:
+        # __FORMS__ becomes this applicant's /widget/<token>/forms when the page is rendered.
+        form = (f" <a href='__FORMS__/{doc_type}.pdf'><strong>Download it pre-filled</strong></a> with what you "
+                f"already told us, then complete the rest, sign and upload it. "
+                f"<a href='{escape(link)}' target='_blank' rel='noopener noreferrer'>Blank official form</a>")
+    else:
+        form = (f" <a href='{escape(link)}' target='_blank' rel='noopener noreferrer'>Get the form</a>" if link else "")
     return f"<small class='hint'>{escape(hint)}{form}</small>"
 
 
@@ -537,7 +550,8 @@ def show(token: str, request: Request, db: Session = Depends(get_db)):
         referral = db.query(Referral).filter(Referral.id == sess.referral_id).first()
         referral = AS.latest(db, referral)   # after a next-lender send, show the newest file
         live = referral.status not in (S.RECEIVED, S.PREQUALIFIED, S.NO_MATCH)
-        return _html(request, _result_html(db, referral, partner), sess, branded=is_direct(partner), live=live,
+        inner = _result_html(db, referral, partner).replace("__FORMS__", f"/widget/{token}/forms")
+        return _html(request, inner, sess, branded=is_direct(partner), live=live,
                      title="Your file" if live else "Your result")
     return _html(request, _form_html(sess, partner), sess, branded=is_direct(partner))
 
@@ -637,6 +651,32 @@ def _active_session(db, token, request):
         return None, None, None, JSONResponse({"detail": "This link has expired."}, status_code=404)
     referral = db.query(Referral).filter(Referral.id == sess.referral_id).first()
     return sess, partner, AS.latest(db, referral), None
+
+
+@router.get("/{token}/forms/{doc_type}.pdf", tags=["widget"])
+def prefilled_form(token: str, doc_type: str, request: Request, db: Session = Depends(get_db)):
+    """The official SBA form with this applicant's details filled in (see app/engine/sba_forms.py)."""
+    from fastapi.responses import RedirectResponse
+    from app.engine.applicant_contact import open_contact
+    from app.models.application_financials import ApplicationFinancials
+    if doc_type not in sba_forms.FORMS:
+        return JSONResponse({"detail": "Unknown form"}, status_code=404)
+    sess, partner, referral, err = _active_session(db, token, request)
+    if err:
+        return err
+    app_row = AS._application(db, referral)
+    fin = db.query(ApplicationFinancials).filter(ApplicationFinancials.application_id == referral.application_id).first()
+    data = {"name": app_row.name if app_row else "", "email": app_row.email if app_row else "",
+            "business_name": referral.business_name, "loan_amount": app_row.loan_amount if app_row else None,
+            "loan_type": app_row.loan_type if app_row else None,
+            "years_in_business": getattr(fin, "years_in_business", None), **open_contact(app_row)}
+    try:
+        pdf = sba_forms.prefilled(doc_type, data)
+    except sba_forms.FormUnavailable:
+        return RedirectResponse(DOC_FORM_LINKS[doc_type], status_code=302)
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f"attachment; filename={sba_forms.FORMS[doc_type][2]}",
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.put("/{token}/documents/{doc_type}", status_code=201, tags=["widget"])
