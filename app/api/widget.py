@@ -147,8 +147,14 @@ _JS_RESULT = """
 """
 
 
+# What each box is, so Chrome, Safari and phones can fill it from the person's saved details.
+_AUTOFILL = {'first_name': 'given-name', 'last_name': 'family-name', 'email': 'email', 'dob': 'bday', 'street': 'address-line1', 'city': 'address-level2', 'addr_state': 'address-level1', 'zip': 'postal-code', 'legal_name': 'organization', 'signer_name': 'name', 'phone': 'tel'}
+
+
 def _field(name, label, value="", type_="text", extra=""):
-    return (f"<label>{escape(label)}<input name='{name}' type='{type_}' value='{escape(value)}' {extra} required></label>")
+    ac = _AUTOFILL.get(name, "off")
+    return (f"<label>{escape(label)}<input name='{name}' type='{type_}' value='{escape(value)}' "
+            f"autocomplete='{ac}' {extra} required></label>")
 
 
 def _band_field():
@@ -225,7 +231,7 @@ def _form_html(sess, partner):
 <h3>About you</h3>
 <div class='row'><div>{_field('first_name','First name',g('first_name'))}</div><div>{_field('last_name','Last name',g('last_name'))}</div></div>
 {_field('email','Email',g('email'),'email')}
-<label>Phone (optional)<input name='phone' type='tel'></label>
+<label>Phone (optional)<input name='phone' type='tel' autocomplete='tel'></label>
 {_field('dob','Date of birth','', 'date')}
 {_field('street','Home street address')}
 <div class='row'><div>{_field('city','City')}</div><div>{_field('addr_state','State','', 'text','maxlength=2')}</div><div>{_field('zip','ZIP','', 'text','maxlength=10')}</div></div>

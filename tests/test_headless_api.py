@@ -904,3 +904,14 @@ def test_prefilled_sba_form_download(monkeypatch):
     monkeypatch.setattr(sba_forms, "_blank", down)
     r = client.get(f"{url}/forms/personal_financial_statement.pdf", follow_redirects=False)
     assert r.status_code == 302 and "sba.gov" in r.headers["location"]
+
+
+def test_application_form_supports_browser_autofill(monkeypatch):
+    _go_live(monkeypatch)
+    url = client.post("/apply/start?name=Ann%20Bo&email=ann@example.com", headers={"Accept": "application/json"}).json()["url"]
+    page = client.get(url).text
+    for name, token in [("first_name", "given-name"), ("last_name", "family-name"), ("email", "email"),
+                        ("phone", "tel"), ("dob", "bday"), ("street", "address-line1"), ("city", "address-level2"),
+                        ("addr_state", "address-level1"), ("zip", "postal-code"), ("legal_name", "organization")]:
+        assert re.search(rf"name='{name}'[^>]*autocomplete='{token}'", page), name
+    assert re.search(r"name='revenue'[^>]*autocomplete='off'", page)      # business numbers never autofilled
