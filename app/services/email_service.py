@@ -218,7 +218,7 @@ def send_bank_document_access_email(recipient_email, recipient_label, code, appl
     # intentionally left out: no applicant information goes in this email.
     # recipient_label and applicant_name stay in the signature so
     # workflow_service.py doesn't need to change.
-    portal_url = f"https://capitalgoose-production.up.railway.app/bank-portal/access?code={code}"
+    portal_url = f"{_app_base_url()}/bank-portal/access?code={code}"
     body = (
         "Hello,\n\n"
         "Capital Goose has identified a new qualified applicant for your institution.\n\n"
@@ -260,7 +260,7 @@ def send_bank_invitation_email(recipient_email, activation_url, bank_name, expir
 
 def send_lender_handoff_email(recipient_email, bank_name, code, status_url):
     # No applicant information in the email: the file is behind the portal login.
-    portal_url = f"https://capitalgoose-production.up.railway.app/bank-portal/access?code={code}"
+    portal_url = f"{_app_base_url()}/bank-portal/access?code={code}"
     body = (
         "Hello,\n\n"
         "Capital Goose has a completed, pre-screened application ready for your review.\n\n"
@@ -307,3 +307,9 @@ def send_borrower_checkin_email(recipient_email, first_name, lender_name, checki
         "Capital Goose Team"
     )
     send_email(recipient_email, "How is your loan going?", body)
+
+
+def _app_base_url():
+    import os
+    return os.environ.get("APP_BASE_URL", "https://capitalgoose-production.up.railway.app").rstrip("/")
+
