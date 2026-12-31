@@ -99,6 +99,11 @@ class BankProfile(Base):
     # JSON list of document types this lender wants up front (see app/engine/documents.py DOC_TYPES).
     # Empty means the standard list.
     required_doc_types = Column(Text, nullable=True)
+    # Typical terms the lender has shared with us, shown to applicants side by side when every
+    # fitting lender has them. Plain text as the lender words it, e.g. "Prime + 2.75%", "Up to 10 years".
+    typical_rate = Column(String, nullable=True)
+    typical_term = Column(String, nullable=True)
+    typical_days_to_decision = Column(Integer, nullable=True)
 
     def accepts_state(self, applicant_state) -> bool:
         states = (self.allowed_states or "").strip().upper()

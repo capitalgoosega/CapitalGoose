@@ -29,6 +29,10 @@ STATUS_LINK_DAYS = 365
 # The most lenders one applicant's file is sent to (first match included).
 MAX_LENDERS = 3
 REMATCH_CONSENT_SUFFIX = "+next-lender-v1"
+# Advance consent: the applicant names backup lenders up front; on a decline we send the file on by ourselves.
+# Off until the attorney approves the wording: AUTO_NEXT_LENDER=true turns it on.
+AUTO_NEXT_CONSENT_VERSION = "auto-next-v1"
+AUTO_NEXT_CONSENT_SUFFIX = "+" + AUTO_NEXT_CONSENT_VERSION
 
 # What the applicant sees for each status.
 APPLICANT_STATUS = {
@@ -156,7 +160,11 @@ def on_status_change(db, referral, new_status, source):
             return
         title, text = label_for(new_status, referral.lender_name)
         paras = [escape(text)]
-        if new_status == S.DECLINED and next_lenders(db, referral):
+        child = maybe_auto_next(db, referral) if new_status == S.DECLINED else None
+        if child is not None:
+            paras.append(f"As you asked, we sent your file to <strong>{escape(child.lender_name)}</strong>, the next "
+                         "lender that fits. You don't need to do anything; we'll tell you when they confirm.")
+        elif new_status == S.DECLINED and next_lenders(db, referral):
             paras.append("Another lender in our network may be a fit. You can send your file to them with one "
                          "click on your status page.")
         if new_status in (S.APPROVED, S.CLOSING, S.FUNDED, S.DECLINED, S.LENDER_RECEIVED):
@@ -302,7 +310,7 @@ def can_rematch(db, referral):
     return applies_to(db, referral) and referral.status == S.DECLINED and bool(next_lenders(db, referral))
 
 
-def rematch(db, referral, lender_name, signer_ip=None):
+def rematch(db, referral, lender_name, signer_ip=None, consent_suffix=REMATCH_CONSENT_SUFFIX):
     """
     Sends the applicant's file to the next lender: a new referral (so each lender's outcome is kept
     separately), the same answers and documents, and a new consent naming that lender.
@@ -359,6 +367,7 @@ def rematch(db, referral, lender_name, signer_ip=None):
         external_ref=referral.external_ref, idempotency_key=f"next-lender:{referral.id}",
         status=S.PREQUALIFIED, business_name=referral.business_name, business_state=referral.business_state,
         industry=referral.industry, lender_name=lender.name, parent_referral_id=referral.id,
+        auto_next_json=referral.auto_next_json,
         prequal_json=json.dumps({"matched": True, "reasons": match_reasons(checks), "blockers": [],
                                  "likely_range": likely_range(lender.min_loan_amount, lender.max_loan_amount),
                                  "credit_basis": old_pre.get("credit_basis")}),
@@ -368,7 +377,7 @@ def rematch(db, referral, lender_name, signer_ip=None):
     first = db.query(P.Consent).filter(P.Consent.referral_id == root.id).order_by(P.Consent.id).first()
     db.add(P.Consent(referral_id=child.id, partner_id=referral.partner_id,
                      signer_name=first.signer_name if first else (old_app.name or ""),
-                     consent_version=(first.consent_version if first else "unknown") + REMATCH_CONSENT_SUFFIX,
+                     consent_version=(first.consent_version if first else "unknown") + consent_suffix,
                      captured_at=_now(), signer_ip=signer_ip))
     db.add(P.StatusEvent(referral_id=child.id, status=S.RECEIVED, source="engine",
                          detail=f"next lender after decline of {referral.public_id}"))
@@ -385,6 +394,134 @@ def rematch_consent_text(lender_name):
     return (f"I agree that Capital Goose may share the information and documents I already provided, including the "
             f"credit score range I selected, with {lender_name}, only so that {lender_name} can evaluate my request. "
             "Everything else I agreed to before still applies.")
+
+
+def auto_next_enabled():
+    return os.environ.get("AUTO_NEXT_LENDER", "").strip().lower() == "true"
+
+
+def backup_lenders(db, referral):
+    """Other lenders that fit this applicant, best fit first, as many as could still be tried."""
+    return next_lenders(db, referral)
+
+
+def auto_next_consent_text(first_lender, backups):
+    names = ", ".join(backups)
+    return (f"If {first_lender} doesn't approve my request, I agree that Capital Goose may send the information and "
+            f"documents I provided, including the credit score range I selected, to the next of these lenders that "
+            f"still fits my request, one at a time: {names}. Each lender may use it only to evaluate my request. "
+            "I can turn this off at any time before a lender declines. Everything else I agreed to before still applies.")
+
+
+def auto_next(db, referral):
+    try:
+        data = json.loads(referral.auto_next_json or "{}")
+    except ValueError:
+        return {}
+    return data if data.get("lenders") else {}
+
+
+def save_auto_next(db, referral, accept, signer_ip=None):
+    """Records (or withdraws) the applicant's advance consent to backup lenders. Returns the saved names."""
+    if not auto_next_enabled():
+        raise PermissionError("This option isn't available yet.")
+    if not applies_to(db, referral) or referral.status in S.TERMINAL:
+        raise PermissionError("This file can't be changed now.")
+    if not accept:
+        referral.auto_next_json = None
+        db.commit()
+        return []
+    names = [b.name for b in backup_lenders(db, referral)]
+    if not names:
+        raise PermissionError("No other lender fits this request right now.")
+    referral.auto_next_json = json.dumps({
+        "lenders": names, "accepted_at": _now().isoformat(), "signer_ip": signer_ip,
+        "version": AUTO_NEXT_CONSENT_VERSION, "first_lender": referral.lender_name,
+    })
+    db.commit()
+    from app.services.audit_service import log_event
+    log_event(db, f"[auto-next] {referral.public_id} consented to backup lenders: {', '.join(names)}")
+    return names
+
+
+def maybe_auto_next(db, referral):
+    """After a lender decline: send the file to the next consented backup lender. Returns the new referral or None."""
+    if not auto_next_enabled() or referral.status != S.DECLINED or not applies_to(db, referral):
+        return None
+    consented = auto_next(db, referral).get("lenders") or []
+    for lender in next_lenders(db, referral):
+        if lender.name in consented:
+            try:
+                return rematch(db, referral, lender.name, signer_ip=auto_next(db, referral).get("signer_ip"),
+                               consent_suffix=AUTO_NEXT_CONSENT_SUFFIX)
+            except Exception as e:
+                db.rollback()
+                log.warning("automatic next lender failed for %s: %s", referral.public_id, type(e).__name__)
+                return None
+    return None
+
+
+CHOSEN_LENDER_CONSENT_SUFFIX = "+chosen-lender-v1"
+
+
+def fitting_lenders(db, referral):
+    """The matched lender first, then every other lender that fits and hasn't been tried."""
+    from app.models.bank_profile import BankProfile
+    current = db.query(BankProfile).filter(BankProfile.name == referral.lender_name).first()
+    return ([current] if current else []) + backup_lenders(db, referral)
+
+
+def has_terms(lender):
+    return bool(lender.typical_rate or lender.typical_term or lender.typical_days_to_decision)
+
+
+def comparison_ready(lenders):
+    """Show the side-by-side only when at least two fitting lenders have shared typical terms."""
+    return sum(1 for b in lenders if has_terms(b)) >= 2
+
+
+def choose_consent_text(new_lender, old_lender):
+    return (f"I choose {new_lender}. I agree that Capital Goose may share the information and documents I provide, "
+            f"including the credit score range I selected, with {new_lender} instead of {old_lender}, only so that "
+            f"{new_lender} can evaluate my request. Everything else I agreed to before still applies.")
+
+
+def choose_lender(db, referral, lender_name, signer_ip=None):
+    """Before the file is sent, the applicant picks a different fitting lender (with consent naming it)."""
+    from app.engine.loan_range import likely_range
+    from app.engine.reasons import match_reasons
+    from app.models.eligibility_result import LenderEligibilityResult
+    from app.services.audit_service import log_event
+    P = _models()
+    if not applies_to(db, referral) or referral.status != S.PREQUALIFIED:
+        raise PermissionError("Your file has already been sent, so the lender can't be changed.")
+    options = {b.name: b for b in backup_lenders(db, referral)}
+    lender = options.get(lender_name)
+    if not lender:
+        raise ValueError("That lender isn't available for this file.")
+    old = referral.lender_name
+    root = chain(db, referral)[0]
+    res = db.query(LenderEligibilityResult).filter(LenderEligibilityResult.application_id == root.application_id,
+                                                   LenderEligibilityResult.lender_name == lender.name).first()
+    pre = json.loads(referral.prequal_json or "{}")
+    pre.update({"reasons": match_reasons(json.loads(res.details or "[]") if res else []),
+                "likely_range": likely_range(lender.min_loan_amount, lender.max_loan_amount)})
+    referral.prequal_json = json.dumps(pre)
+    referral.lender_name = lender.name
+    referral.auto_next_json = None     # the backup list changed; ask again
+    app_row = _application(db, referral)
+    if app_row:
+        app_row.lender = lender.name
+    first = db.query(P.Consent).filter(P.Consent.referral_id == referral.id).order_by(P.Consent.id).first()
+    db.add(P.Consent(referral_id=referral.id, partner_id=referral.partner_id,
+                     signer_name=first.signer_name if first else ((app_row.name if app_row else "") or ""),
+                     consent_version=(first.consent_version if first else "unknown") + CHOSEN_LENDER_CONSENT_SUFFIX,
+                     captured_at=_now(), signer_ip=signer_ip))
+    db.add(P.StatusEvent(referral_id=referral.id, status=S.PREQUALIFIED, source="engine",
+                         detail=f"applicant chose {lender.name} instead of {old}"))
+    db.commit()
+    log_event(db, f"[choose-lender] {referral.public_id}: {old} -> {lender.name}")
+    return referral
 
 
 # ---- live updates ------------------------------------------------------------------------------
@@ -409,7 +546,7 @@ def version(db, referral):
 LIVE_JS = """
 (function(){
   var live=document.getElementById('live'); if(!live)return;
-  var url=live.dataset.url||(location.pathname.replace(/\/$/,'')+'/version'), v=live.dataset.v, started=Date.now();
+  var url=live.dataset.url||(location.pathname.replace(/\\/$/,'')+'/version'), v=live.dataset.v, started=Date.now();
   function busy(){var a=document.activeElement;
     if(a&&(a.tagName==='TEXTAREA'||a.tagName==='INPUT'||a.tagName==='SELECT'))return true;
     var t=document.querySelectorAll('textarea');for(var i=0;i<t.length;i++){if(t[i].value.trim())return true;}
@@ -471,3 +608,23 @@ def doc_reminder(db, referral, kind):
     html = _wrap(_first_name(app_row), paras, status_link(db, referral), label, heading, eyebrow="Reminder")
     return _send(db, referral, app_row.email, "the applicant", subject, html)
 
+
+
+# ---- no match yet: the check-again reminder ----------------------------------------------------------
+
+def recheck_reminder(db, referral):
+    """The email a no-match applicant asked for on their plan's date. Returns True if it went out."""
+    from app.engine.next_steps import plan_for
+    app_row = _application(db, referral)
+    if not app_row or not app_row.email:
+        return False
+    plan = plan_for(db, referral)
+    paras = ["You asked us to remind you to check again. A lot can change in a few months, and lenders in our "
+             "network update what they look for too."]
+    if plan:
+        items = "".join(f"<li>{escape(st['title'])}</li>" for st in plan["steps"])
+        paras.append(f"Last time, these would have made the difference:<ul style='margin:8px 0 0;padding-left:20px'>{items}</ul>")
+    paras.append("Checking takes about two minutes and never affects your credit score.")
+    html = _wrap(_first_name(app_row), paras, f"{_base_url()}/apply", "Check again", "Time to check again",
+                 eyebrow="Reminder")
+    return _send(db, referral, app_row.email, "the applicant", "Time to check again with Capital Goose", html)

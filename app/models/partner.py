@@ -52,6 +52,12 @@ class Referral(Base):
     funded_at = Column(DateTime(timezone=True), nullable=True)
     declined_at = Column(DateTime(timezone=True), nullable=True)
     withdrawn_at = Column(DateTime(timezone=True), nullable=True)
+    # Applicant's advance consent to send the file on to named backup lenders if a lender declines:
+    # {"lenders": [...], "accepted_at": iso, "signer_ip": str, "version": str}. Used only when AUTO_NEXT_LENDER is on.
+    auto_next_json = Column(Text, nullable=True)
+    # No-match applicants who asked us to remind them to check again.
+    recheck_at = Column(DateTime(timezone=True), nullable=True)
+    recheck_sent_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class Consent(Base):

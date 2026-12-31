@@ -70,6 +70,10 @@ class LenderUpdate(BaseModel):
     rm_phone: Optional[str] = None
     # Document types this lender wants up front, e.g. ["bank_statement", "business_tax_return"]. [] = standard list.
     required_doc_types: Optional[list] = None
+    # Typical terms the lender shared with us, shown to applicants (see BankProfile).
+    typical_rate: Optional[str] = None
+    typical_term: Optional[str] = None
+    typical_days_to_decision: Optional[int] = None
 
     _v_states = field_validator("allowed_states")(lambda cls, v: _check_states(v))
     _v_status = field_validator("geography_status")(lambda cls, v: _check_status(v))
@@ -98,6 +102,9 @@ def lender_to_dict(b: BankProfile):
         "rm_email": b.rm_email,
         "rm_phone": b.rm_phone,
         "required_doc_types": json.loads(b.required_doc_types) if getattr(b, "required_doc_types", None) else [],
+        "typical_rate": b.typical_rate,
+        "typical_term": b.typical_term,
+        "typical_days_to_decision": b.typical_days_to_decision,
     }
 
 
@@ -147,6 +154,12 @@ def update_lender(lender_id: int, payload: LenderUpdate, db: Session = Depends(g
         if bad:
             raise HTTPException(status_code=422, detail=f"Unknown document types: {bad}. Allowed: {sorted(set(DOC_TYPES) - {'other'})}")
         changes["required_doc_types"] = json.dumps(list(dict.fromkeys(wanted))) if wanted else None
+
+    for key in ("typical_rate", "typical_term"):
+        if key in changes:
+            changes[key] = (changes[key] or "").strip()[:80] or None
+    if changes.get("typical_days_to_decision") is not None and not 0 < changes["typical_days_to_decision"] <= 365:
+        raise HTTPException(status_code=422, detail="typical_days_to_decision must be between 1 and 365")
 
     for field, value in changes.items():
         setattr(lender, field, value)

@@ -45,8 +45,8 @@ def list_referrals(
 @router.post("/followups/run")
 def run_followups(db: Session = Depends(get_db)):
     """Send any due lender reminders and borrower check-ins now (the hourly worker does this too)."""
-    from app.engine.followup_service import run_doc_reminders, run_due
-    return {"sent": run_due(db), "doc_reminders": run_doc_reminders(db)}
+    from app.engine.followup_service import run_doc_reminders, run_due, run_recheck_reminders
+    return {"sent": run_due(db), "doc_reminders": run_doc_reminders(db), "recheck_reminders": run_recheck_reminders(db)}
 
 
 @router.get("/checkins/list")
@@ -99,6 +99,16 @@ def lending_accuracy(partner_id: Optional[int] = None, include_sandbox: bool = F
         .all()
     )
     out["decline_reasons"] = {(code or "unspecified"): n for code, n in reasons}
+    out["includes_sandbox"] = include_sandbox
+    return out
+
+
+@router.get("/metrics/outcomes")
+def outcomes(include_sandbox: bool = False, db: Session = Depends(get_db)):
+    """Per applicant: match rate, how often lenders say yes, how fast they decide, and how many were funded
+    after an earlier no. Live partners only unless include_sandbox=true; "TEST..." files are left out."""
+    from app.engine.outcomes import collect
+    out = collect(db, include_sandbox=include_sandbox)
     out["includes_sandbox"] = include_sandbox
     return out
 

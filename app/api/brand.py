@@ -105,6 +105,8 @@ body.cg{{max-width:none;padding:0;background:{NAVY};color:#8A9BBF;font-family:In
 .cg .track .d span{{background:{GREEN};border-color:{GREEN}}}.cg .track .d{{color:#C5D0EA}}
 .cg .track .c span{{background:{ORANGE};border-color:{ORANGE};box-shadow:0 0 0 5px rgba(255,159,28,.2)}}.cg .track .c{{color:{ORANGE};font-weight:600}}
 @media (max-width:560px){{.cg .card{{padding:20px}}.cg .row{{flex-wrap:wrap}}.cg .row>div{{flex:1 1 140px}}}}
+.cg .cmp th,.cg .cmp td{{border-color:#24304F;color:#A9B6D3}}.cg .cmp th{{color:#8A9BBF}}.cg .cmp .cur td{{color:#F5F7FF}}
+.cg .plan li{{color:#A9B6D3}}.cg .plan li b{{color:#F5F7FF}}.cg .fit li{{color:#A9B6D3}}.cg .fit b{{color:#F5F7FF}}
 """
 
 _LOCK = ("<svg width='15' height='15' viewBox='0 0 24 24' fill='none' stroke='#34D399' stroke-width='2' aria-hidden='true'>"
