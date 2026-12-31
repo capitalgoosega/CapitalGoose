@@ -126,6 +126,27 @@ def run_doc_reminders(db, now=None):
     return sent
 
 
+def run_recheck_reminders(db, now=None):
+    """No-match applicants who asked us to remind them to check again. Returns how many were sent."""
+    from app.engine import applicant_service as AS
+    now = now or datetime.now(timezone.utc)
+    sent = 0
+    for ref in (db.query(Referral).filter(Referral.status == S.NO_MATCH, Referral.recheck_at.isnot(None),
+                                          Referral.recheck_sent_at.is_(None)).all()):
+        try:
+            if _aware(ref.recheck_at) > now or not AS.applies_to(db, ref):
+                continue
+            ref.recheck_sent_at = now      # record first: at most once
+            db.commit()
+            if AS.recheck_reminder(db, ref):
+                sent += 1
+                log_event(db, f"[followup] recheck reminder for referral {ref.public_id}")
+        except Exception:
+            db.rollback()
+            log.exception("recheck reminder error for %s", ref.public_id)
+    return sent
+
+
 def start_worker(session_factory, interval_seconds=3600):
     """Hourly loop started at boot. Disable with DISABLE_FOLLOWUPS=1."""
     import os
@@ -140,6 +161,7 @@ def start_worker(session_factory, interval_seconds=3600):
                 try:
                     run_due(db)
                     run_doc_reminders(db)
+                    run_recheck_reminders(db)
                 finally:
                     db.close()
             except Exception:

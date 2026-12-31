@@ -125,6 +125,21 @@ sandbox-only), `CONSENT_APPROVED_VERSION` (the consent version counsel approved,
 `CAPITAL_GOOSE_WEBHOOK_KEY` (Zapier webhooks are refused until it's set), `REDIS_URL` (needed before running more
 than one replica, so rate limits are shared).
 
+Switches for the "why us instead of my bank" features (all off by default):
+
+- `AUTO_NEXT_LENDER=true`: matched applicants can agree up front that, if their lender says no, we send the file
+  to the next named backup lender automatically. Leave off until the attorney approves the wording in
+  `applicant_service.auto_next_consent_text` (version `auto-next-v1`). Without it, the one-click next-lender
+  button still works.
+- `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV` (`sandbox` or `production`): shows "Connect your bank instead"
+  on the bank statement row. Needs Plaid's Statements product enabled on the account. Statements are downloaded
+  once and the bank connection is removed right away; no Plaid tokens are stored.
+- Lender terms: set `typical_rate`, `typical_term` and `typical_days_to_decision` on lenders
+  (`PATCH /admin/lenders/{id}`). The side-by-side comparison appears once two lenders that fit an applicant have
+  terms. Only enter what the lender has actually told us.
+- Numbers: `GET /admin/referrals/metrics/outcomes` (match rate, approval rate, days to decision, funded after an
+  earlier no). Wait for `ready_to_publish` before quoting them.
+
 ## Working rules
 
 - Work in a branch and open a pull request; do not push to `main`.

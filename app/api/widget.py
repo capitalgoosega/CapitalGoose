@@ -19,6 +19,8 @@ from sqlalchemy.orm import Session
 from app.core.client_ip import client_ip
 from app.api import brand
 from app.engine import sba_forms
+from app.engine import plaid_statements as PLAID
+from app.engine.next_steps import plan_for
 from app.db.session import get_db
 from app.engine.consent import current_consent
 from app.engine.direct import INDUSTRIES, INDUSTRY_KEYS, is_direct
@@ -62,6 +64,9 @@ button[disabled]{opacity:.6}.err{color:#b91c1c;font-size:14px;margin-top:10px}.m
 .msg small{display:block;color:#64748b}textarea{width:100%;box-sizing:border-box;font-size:16px;padding:9px;border:1px solid #cbd5e1;border-radius:8px;margin-top:6px}
 .req{background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;padding:10px 12px;margin-top:12px}
 .brand{font-weight:700;color:#0f766e;font-size:18px;margin-bottom:10px}
+.cmp{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}.cmp th,.cmp td{text-align:left;padding:8px 6px;border-bottom:1px solid #e2e8f0;vertical-align:top}
+.cmp th{font-size:12px;color:#64748b;font-weight:600}.cmp .cur td{font-weight:600}.cmp button{margin:0;padding:6px 10px;font-size:13px;width:auto}
+.plan li{margin:10px 0}.plan li b{display:block}.fit{list-style:none;padding:0;margin:8px 0}.fit li{padding:4px 0}
 .tips h3{margin-top:0}.tips li{margin:8px 0;font-size:14px}.tips li span{display:block;color:#475569;font-size:13px}
 """
 
@@ -80,10 +85,13 @@ def _html(request, inner, sess=None, status=200, title="Check what you qualify f
     """branded: Capital Goose's own look (direct applicants only; partner widgets stay neutral)."""
     nonce = secrets.token_urlsafe(16)
     origin = sess.allowed_origin if sess and sess.allowed_origin else None
+    plaid = "data-plaid" in inner     # Plaid Link is offered on this page: allow exactly its hosts
+    px = PLAID.csp_extra() if plaid else None
     csp = (
-        f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+        f"default-src 'none'; script-src 'nonce-{nonce}'{' ' + px['script'] if px else ''}; style-src 'nonce-{nonce}'; "
         f"{brand.csp_extra() if branded else ''}"
-        f"connect-src 'self'; form-action 'none'; base-uri 'none'; "
+        f"{'frame-src ' + px['frame'] + '; ' if px else ''}"
+        f"connect-src 'self'{' ' + px['connect'] if px else ''}; form-action 'none'; base-uri 'none'; "
         f"frame-ancestors {origin or chr(39) + 'none' + chr(39)}"
     )
     css = _CSS + (brand.CSS if branded else "")
@@ -310,6 +318,121 @@ def _hint(doc_type):
     return f"<small class='hint'>{escape(hint)}{form}</small>"
 
 
+
+_JS_VALUE = """
+(function(){
+  var base=location.pathname.replace(/\\/$/,'');
+  function post(path,body,errId,btn){var err=document.getElementById(errId);if(err)err.textContent='';if(btn)btn.disabled=true;
+    fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+    .then(function(r){return r.json().then(function(j){return {s:r.status,j:j};});})
+    .then(function(x){ if(x.s===200){location.reload();} else {if(err)err.textContent=x.j.detail||'Something went wrong.';if(btn)btn.disabled=false;} })
+    .catch(function(){if(err)err.textContent='Network error. Please try again.';if(btn)btn.disabled=false;});}
+  var an=document.getElementById('anext');
+  if(an)an.addEventListener('click',function(){var c=document.getElementById('aconsent');
+    if(!c.checked){document.getElementById('aerr2').textContent='Please check the box to agree first.';return;}
+    post('/auto-next',{accept:true,consent_accepted:true},'aerr2',an);});
+  var ao=document.getElementById('anextoff');
+  if(ao)ao.addEventListener('click',function(){post('/auto-next',{accept:false},'aerr2',ao);});
+  Array.prototype.forEach.call(document.querySelectorAll('button[data-choose]'),function(b){
+    b.addEventListener('click',function(){
+      var box=document.getElementById('choosebox'); box.hidden=false;
+      document.getElementById('choosetext').textContent=b.dataset.consent;
+      var go=document.getElementById('choosego'); go.dataset.lender=b.dataset.choose;
+      go.textContent='Send my file to '+b.dataset.choose+' instead'; box.scrollIntoView({block:'center'});});});
+  var cg=document.getElementById('choosego');
+  if(cg)cg.addEventListener('click',function(){var c=document.getElementById('cconsent');
+    if(!c.checked){document.getElementById('cerr').textContent='Please check the box to agree first.';return;}
+    post('/choose-lender',{lender:cg.dataset.lender,consent_accepted:true},'cerr',cg);});
+  var rc=document.getElementById('recheck');
+  if(rc)rc.addEventListener('click',function(){post('/recheck',{},'rerr',rc);});
+  var pl=document.getElementById('plaid');
+  if(pl)pl.addEventListener('click',function(){var err=document.getElementById('perr');err.textContent='';pl.disabled=true;
+    fetch(base+'/plaid/link-token',{method:'POST'}).then(function(r){return r.json().then(function(j){return {s:r.status,j:j};});})
+    .then(function(x){ if(x.s!==200||!window.Plaid){err.textContent=(x.j&&x.j.detail)||'Bank connection is unavailable. Please upload instead.';pl.disabled=false;return;}
+      window.Plaid.create({token:x.j.link_token,
+        onSuccess:function(pt){pl.textContent='Getting your statements...';
+          fetch(base+'/plaid/statements',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({public_token:pt})})
+          .then(function(r){return r.json().then(function(j){return {s:r.status,j:j};});})
+          .then(function(y){ if(y.s===200){location.reload();} else {err.textContent=y.j.detail||'We could not get your statements. Please upload them instead.';pl.disabled=false;pl.textContent='Connect your bank instead';} });},
+        onExit:function(){pl.disabled=false;}}).open();})
+    .catch(function(){err.textContent='Network error. Please try again.';pl.disabled=false;});});
+})();
+"""
+
+
+def _fit_html(db, referral):
+    """Matched direct applicants: every lender that fits, the backup plan, and terms side by side."""
+    lenders = AS.fitting_lenders(db, referral)
+    if not lenders:
+        return ""
+    first, backups = lenders[0], lenders[1:]
+    out = []
+    if backups:
+        names = ", ".join(escape(b.name) for b in backups)
+        head = (f"<div class='tips'><h3>{len(lenders)} lenders fit your business</h3>"
+                f"<p><strong>{escape(first.name)}</strong> is your best fit, so we start there. If they say no, "
+                f"your file can go to {names} without starting over: same answers, same documents.</p>")
+        auto = AS.auto_next(db, referral)
+        if AS.auto_next_enabled():
+            if auto:
+                head += (f"<p class='muted'>You're covered: if {escape(first.name)} says no, we'll send your file to "
+                         f"the next of {escape(', '.join(auto['lenders']))} automatically.</p>"
+                         "<button id='anextoff' class='btn2' type='button'>Turn this off</button>")
+            else:
+                head += (f"<div class='consent'><p>{escape(AS.auto_next_consent_text(first.name, [b.name for b in backups]))}</p></div>"
+                         "<div class='chk'><input type='checkbox' id='aconsent'><label for='aconsent'>Yes, keep my file "
+                         "moving automatically.</label></div><button id='anext' type='button'>Turn on automatic backup</button>")
+            head += "<div class='err' id='aerr2' role='alert'></div>"
+        else:
+            head += "<p class='muted'>If that happens, you'll see a one-click button on your status page.</p>"
+        out.append(head + "</div>")
+    if AS.comparison_ready(lenders):
+        rows = []
+        for b in lenders:
+            cur = b.name == referral.lender_name
+            days = f"About {b.typical_days_to_decision} days" if b.typical_days_to_decision else "Not shared yet"
+            act = ("<span class='muted'>Your match</span>" if cur else
+                   f"<button type='button' class='btn2' data-choose='{escape(b.name)}' "
+                   f"data-consent='{escape(AS.choose_consent_text(b.name, referral.lender_name))}'>Choose</button>")
+            rows.append(f"<tr class='{'cur' if cur else ''}'><td>{escape(b.name)}</td><td>{escape(b.typical_rate or 'Not shared yet')}</td>"
+                        f"<td>{escape(b.typical_term or 'Not shared yet')}</td><td>{escape(days)}</td><td>{act}</td></tr>")
+        out.append("<div class='tips'><h3>Compare the lenders that fit</h3>"
+                   "<table class='cmp'><thead><tr><th>Lender</th><th>Typical rate</th><th>Typical term</th>"
+                   f"<th>Time to decision</th><th></th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
+                   "<p class='muted'>Typical terms these lenders have shared with us. Your actual offer depends on the "
+                   "lender's review of your file.</p>"
+                   "<div id='choosebox' hidden><div class='consent'><p id='choosetext'></p></div>"
+                   "<div class='chk'><input type='checkbox' id='cconsent'><label for='cconsent'>I agree.</label></div>"
+                   "<div class='err' id='cerr' role='alert'></div><button id='choosego' type='button'></button></div></div>")
+    return "".join(out)
+
+
+def _plan_html(db, referral):
+    """No match yet (direct applicants): what would change the answer, and a reminder to check again."""
+    plan = plan_for(db, referral)
+    if not plan:
+        return "<p class='muted'>Your situation may change - you're welcome to check again later.</p>"
+    items = "".join(f"<li><b>{escape(st['title'])}</b>{escape(st['detail'])}</li>" for st in plan["steps"])
+    when = referral.recheck_at
+    if when:
+        remind = f"<p class='muted'>We'll email you on {escape(_fmt_date(when))} to check again.</p>"
+    else:
+        remind = (f"<button id='recheck' type='button'>Remind me on {escape(plan['recheck_on'].strftime('%B %d, %Y').replace(' 0', ' '))}</button>"
+                  "<div class='err' id='rerr' role='alert'></div>")
+    lead = ("One change would make you a fit for a lender in our network:" if len(plan["steps"]) == 1
+            else "These changes would make you a fit for a lender in our network:")
+    return (f"<div class='tips'><h3>Your plan to get there</h3><p>{lead}</p><ol class='plan'>{items}</ol>"
+            f"{remind}<p class='muted'>Checking again never affects your credit score.</p></div>")
+
+
+def _plaid_button(have):
+    if have or not PLAID.enabled():
+        return ""
+    return ("<span class='hint'><button type='button' id='plaid' class='btn2' data-plaid>Connect your bank instead</button>"
+            " We'll get your last 3 months of statements straight from your bank, then disconnect.</span>"
+            "<span class='err' id='perr' role='alert'></span>")
+
+
 def _next_steps_html(db, referral, partner, lender):
     if referral.status != S.PREQUALIFIED:
         if referral.status in S.FORWARD_PATH and S.FORWARD_PATH.index(referral.status) >= S.FORWARD_PATH.index(S.SUBMITTED):
@@ -318,8 +441,10 @@ def _next_steps_html(db, referral, partner, lender):
         return ""
     summary = document_summary(db, referral)
     have = {d["doc_type"] for d in summary["documents"]}
+    plaid_ok = is_direct(partner)
     rows = "".join(
-        f"<div class='doc{' have' if t in have else ''}'><span>{escape(DOC_TYPES[t])}{_hint(t)}</span>"
+        f"<div class='doc{' have' if t in have else ''}'><span>{escape(DOC_TYPES[t])}{_hint(t)}"
+        f"{_plaid_button(t in have) if (t == 'bank_statement' and plaid_ok) else ''}</span>"
         + ("<span class='done'>&#10003; Uploaded</span>" if t in have else f"<input type='file' data-doc='{t}' accept='application/pdf,image/png,image/jpeg'>")
         + "</div>"
         for t in summary["required"]
@@ -334,7 +459,9 @@ def _next_steps_html(db, referral, partner, lender):
             f"<div class='bar' aria-hidden='true'><i class='w{10 * round(pct / 10)}'></i></div>"
             "<p class='muted'>PDF, PNG or JPEG, up to 15 MB each. Your files are encrypted "
             f"and shared only with {escape(lender)}. This is not a loan approval or a commitment to lend.</p>{rows}"
-            f"<div class='err' id='derr' role='alert'></div>{btn}<script nonce='__NONCE__'>{_JS_DOCS}</script>")
+            f"<div class='err' id='derr' role='alert'></div>{btn}<script nonce='__NONCE__'>{_JS_DOCS}</script>"
+            + (f"<script nonce='__NONCE__' src='{PLAID.LINK_SCRIPT}'></script>" if plaid_ok and PLAID.enabled()
+               and "bank_statement" in summary["missing"] else ""))
 
 
 _JS_ACCT = """
@@ -496,12 +623,14 @@ def _result_html(db, referral, partner):
             rng_txt = f"<p>Typical range this lender funds: {escape(lo)} to {escape(hi)}.</p>"
         inner = (f"<div class='ok'><span class='pill'>Matched</span><h2>You may qualify</h2><p>Based on what you told us, <strong>{escape(pre['lender'])}</strong> "
                  f"looks like a good fit.</p>{rng_txt}<ul>{reasons}</ul></div>")
-        nxt = _accounting_html(db, referral) + _next_steps_html(db, referral, partner, pre["lender"])
+        fit = _fit_html(db, referral) if (is_direct(partner) and referral.status == S.PREQUALIFIED) else ""
+        nxt = fit + _accounting_html(db, referral) + _next_steps_html(db, referral, partner, pre["lender"])
     else:
         blockers = "".join(f"<li>{escape(b['message'])}</li>" for b in pre["blockers"])
         inner = ("<div class='no'><h2>We couldn't match you right now</h2><p>These are the main reasons:</p>"
                  f"<ul>{blockers}</ul></div>")
-        nxt = "<p class='muted'>Your situation may change - you're welcome to check again later.</p>"
+        nxt = (_plan_html(db, referral) if is_direct(partner) and referral.status == S.NO_MATCH else
+               "<p class='muted'>Your situation may change - you're welcome to check again later.</p>")
     if is_direct(partner):
         if referral.status not in (S.RECEIVED, S.PREQUALIFIED, S.NO_MATCH):
             inner, nxt = _tracker_html(db, referral)
@@ -510,7 +639,7 @@ def _result_html(db, referral, partner):
                     "finish uploading and follow your file.</p>" + _timeline_html(db, referral))
         if referral.status == S.PREQUALIFIED:
             inner = brand.steps_html(2) + inner
-        nxt += _live_html(db, referral)
+        nxt += _live_html(db, referral) + f"<script nonce='__NONCE__'>{_JS_VALUE}</script>"
     return (f"{inner}{nxt}<div id='res' data-ref='{escape(referral.public_id)}' data-status='{escape(referral.status)}' "
             f"data-matched='{'true' if pre['matched'] else 'false'}'></div><script nonce='__NONCE__'>{_JS_RESULT}</script>")
 
@@ -609,12 +738,14 @@ async def submit(token: str, request: Request, background: BackgroundTasks, db: 
     sess.expires_at = datetime.now(timezone.utc) + window
     db.commit()
     if is_direct(partner):
+        plan = plan_for(db, referral) if referral.status == S.NO_MATCH else None
         background.add_task(_email_result, serialize_referral(db, referral), payload.applicant.email,
-                            payload.applicant.first_name, token)
+                            payload.applicant.first_name, token,
+                            [st["title"] for st in plan["steps"]] if plan else None)
     return {"ok": True}
 
 
-def _email_result(body, to, first_name, token):
+def _email_result(body, to, first_name, token, plan_titles=None):
     """One email with the result and a private link back to this page. Best effort."""
     import os
     from app.services.email_service import send_email
@@ -633,6 +764,17 @@ def _email_result(body, to, first_name, token):
     else:
         subject = "Your Capital Goose result"
         reasons = "".join(f"<li>{escape(b['message'])}</li>" for b in pre["blockers"])
+        if plan_titles:
+            steps = "".join(f"<li>{escape(t)}</li>" for t in plan_titles)
+            html = brand.email_html(
+                "Not yet, but here's your plan", first_name,
+                ["No lender in our network fits your request today. These changes would make you a fit:"
+                 f"<ul style='margin:8px 0 0;padding-left:20px'>{steps}</ul>",
+                 "Your plan has the details, and you can ask us to remind you when it's time to check again.",
+                 "Checking never affects your credit score."],
+                link, "See my plan", eyebrow="Your result")
+            send_email(to, subject, html, html=True)
+            return
         html = brand.email_html(
             "We couldn't match you right now", first_name,
             [f"The main reasons:<ul style='margin:8px 0 0;padding-left:20px'>{reasons}</ul>",
@@ -752,6 +894,124 @@ async def next_lender(token: str, request: Request, db: Session = Depends(get_db
     except HandoffError as e:
         return JSONResponse({"detail": str(e)}, status_code=409)
     return {"ok": True}
+
+
+async def _json_body(request):
+    try:
+        body = json.loads((await request.body()) or b"{}")
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+@router.post("/{token}/auto-next", tags=["widget"])
+async def set_auto_next(token: str, request: Request, db: Session = Depends(get_db)):
+    """Turns the automatic backup on (with the applicant's consent naming the lenders) or off."""
+    sess, partner, referral, err = _active_session(db, token, request)
+    if err:
+        return err
+    body = await _json_body(request)
+    if body is None:
+        return JSONResponse({"detail": "Invalid request"}, status_code=422)
+    accept = body.get("accept") is True
+    if accept and body.get("consent_accepted") is not True:
+        return JSONResponse({"detail": "Please check the box to agree first."}, status_code=422)
+    try:
+        names = AS.save_auto_next(db, referral, accept, signer_ip=client_ip(request))
+    except PermissionError as e:
+        return JSONResponse({"detail": str(e)}, status_code=409)
+    return {"ok": True, "lenders": names}
+
+
+@router.post("/{token}/choose-lender", tags=["widget"])
+async def choose_lender(token: str, request: Request, db: Session = Depends(get_db)):
+    sess, partner, referral, err = _active_session(db, token, request)
+    if err:
+        return err
+    body = await _json_body(request)
+    if body is None:
+        return JSONResponse({"detail": "Invalid request"}, status_code=422)
+    if body.get("consent_accepted") is not True:
+        return JSONResponse({"detail": "Please check the box to agree first."}, status_code=422)
+    try:
+        AS.choose_lender(db, referral, str(body.get("lender") or ""), signer_ip=client_ip(request))
+    except ValueError as e:
+        return JSONResponse({"detail": str(e)}, status_code=422)
+    except PermissionError as e:
+        return JSONResponse({"detail": str(e)}, status_code=409)
+    return {"ok": True}
+
+
+@router.post("/{token}/recheck", tags=["widget"])
+def set_recheck(token: str, request: Request, db: Session = Depends(get_db)):
+    """No-match applicants: email me on the plan's check-again date."""
+    sess, partner, referral, err = _active_session(db, token, request)
+    if err:
+        return err
+    if not is_direct(partner) or referral.status != S.NO_MATCH:
+        return JSONResponse({"detail": "Reminders are only for results without a match."}, status_code=409)
+    plan = plan_for(db, referral)
+    if not plan:
+        return JSONResponse({"detail": "There's nothing to remind you about yet."}, status_code=409)
+    if referral.recheck_at is None:
+        d = plan["recheck_on"]
+        referral.recheck_at = datetime(d.year, d.month, d.day, 14, 0, tzinfo=timezone.utc)   # mid-morning Eastern
+        db.commit()
+    return {"ok": True, "on": referral.recheck_at.date().isoformat()}
+
+
+def _plaid_allowed(partner, referral):
+    if not PLAID.enabled():
+        return JSONResponse({"detail": "Bank connection isn't available. Please upload your statements."}, status_code=404)
+    if not is_direct(partner) or referral.status != S.PREQUALIFIED:
+        return JSONResponse({"detail": "Documents can no longer be added"}, status_code=409)
+    return None
+
+
+@router.post("/{token}/plaid/link-token", tags=["widget"])
+def plaid_link_token(token: str, request: Request, db: Session = Depends(get_db)):
+    sess, partner, referral, err = _active_session(db, token, request)
+    if err:
+        return err
+    bad = _plaid_allowed(partner, referral)
+    if bad:
+        return bad
+    try:
+        return {"link_token": PLAID.link_token(referral.public_id)}
+    except Exception:
+        return JSONResponse({"detail": "Bank connection is unavailable right now. Please upload instead."}, status_code=502)
+
+
+@router.post("/{token}/plaid/statements", tags=["widget"])
+async def plaid_statements(token: str, request: Request, db: Session = Depends(get_db)):
+    """Downloads the last 3 months of statements once, files them as the bank statement, and disconnects."""
+    from app.services.audit_service import log_event
+    sess, partner, referral, err = _active_session(db, token, request)
+    if err:
+        return err
+    bad = _plaid_allowed(partner, referral)
+    if bad:
+        return bad
+    body = await _json_body(request)
+    public_token = str((body or {}).get("public_token") or "")
+    if not public_token.startswith("public-") or len(public_token) > 200:
+        return JSONResponse({"detail": "Invalid request"}, status_code=422)
+    try:
+        pdf, count = PLAID.statements_pdf(public_token)
+    except PLAID.PlaidError as e:
+        msg = str(e) if not str(e).startswith("Plaid /") else "We couldn't get your statements. Please upload them instead."
+        return JSONResponse({"detail": msg}, status_code=502)
+    except Exception:
+        return JSONResponse({"detail": "We couldn't get your statements. Please upload them instead."}, status_code=502)
+    data, content_type, status, msg = check_and_clean(pdf)
+    if status:
+        return JSONResponse({"detail": msg}, status_code=status)
+    try:
+        store_document(db, referral, "bank_statement", "bank-statements-from-bank.pdf", data, content_type)
+    except HandoffError as e:
+        return JSONResponse({"detail": str(e)}, status_code=409)
+    log_event(db, f"[plaid] {referral.public_id}: {count} statements filed from the bank; connection removed")
+    return {"ok": True, "statements": count}
 
 
 @router.post("/{token}/send", tags=["widget"])
